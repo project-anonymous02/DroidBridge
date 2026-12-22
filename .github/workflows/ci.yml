@@ -83,8 +83,10 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo ndk --version
       - name: Lint Android Rust targets (daemon, supervisor, app_native)
+        working-directory: rust
         run: cargo ndk -t arm64-v8a --platform 33 clippy --locked -p daemon -p supervisor -p app_native --all-targets --features daemon/debug-module -- -D warnings
       - name: Lint Android Rust runtime
+        working-directory: rust
         run: cargo ndk -t arm64-v8a --platform 33 clippy --locked -p runtime -- -D warnings
       - uses: gradle/actions/setup-gradle@v4
       - name: Register pinned Linux AAPT2 checksum
