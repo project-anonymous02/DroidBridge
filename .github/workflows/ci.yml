@@ -8,24 +8,44 @@ on:
       - "standalone/**"
       - "ui-common/**"
       - "root-frontend/**"
+      - "magisk/**"
+      - "go/**"
+      - "tools/**"
       - "gradle/**"
       - "**/gradle.lockfile"
       - "buildscript-gradle.lockfile"
+      - "settings-gradle.lockfile"
       - "*.gradle.kts"
       - "gradle.properties"
-      - ".github/workflows/ci.yml"
+      - "release-config.properties"
+      - "THIRD_PARTY_NOTICES.txt"
+      - "gradlew"
+      - "gradlew.bat"
+      - ".github/actions/**"
+      - ".github/scripts/**"
+      - ".github/workflows/**"
   pull_request:
     paths:
       - "rust/**"
       - "standalone/**"
       - "ui-common/**"
       - "root-frontend/**"
+      - "magisk/**"
+      - "go/**"
+      - "tools/**"
       - "gradle/**"
       - "**/gradle.lockfile"
       - "buildscript-gradle.lockfile"
+      - "settings-gradle.lockfile"
       - "*.gradle.kts"
       - "gradle.properties"
-      - ".github/workflows/ci.yml"
+      - "release-config.properties"
+      - "THIRD_PARTY_NOTICES.txt"
+      - "gradlew"
+      - "gradlew.bat"
+      - ".github/actions/**"
+      - ".github/scripts/**"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 permissions:
@@ -37,8 +57,9 @@ concurrency:
 
 jobs:
   android-debug:
-    name: Android debug APK
+    name: Android debug APKs and Android Rust lint
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -52,15 +73,22 @@ jobs:
         run: |
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install Rust Android targets
-        run: rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: clippy
+          targets: aarch64-linux-android,x86_64-linux-android
       - name: Install pinned cargo-ndk
         run: |
           cargo install --locked cargo-ndk --version 4.1.2
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo ndk --version
+      - name: Lint Android Rust targets (daemon, supervisor, app_native)
+        working-directory: rust
+        run: cargo ndk -t arm64-v8a --platform 33 clippy --locked -p daemon -p supervisor -p app_native --all-targets --features daemon/debug-module -- -D warnings
+      - name: Lint Android Rust runtime
+        working-directory: rust
+        run: cargo ndk -t arm64-v8a --platform 33 clippy --locked -p runtime -- -D warnings
       - uses: gradle/actions/setup-gradle@v4
       - name: Register pinned Linux AAPT2 checksum
         run: |
@@ -80,15 +108,17 @@ jobs:
           PY
       - name: Refresh Kotlin dependency locks
         run: |
-          bash gradlew --write-verification-metadata sha256 --update-locks 'org.jetbrains.kotlin:*' --write-locks :standalone:dependencies :ui-common:dependencies
-      - name: Build debug APK
-        run: bash gradlew --no-configuration-cache :standalone:assembleDebug
-      - name: Upload debug APK
+          bash gradlew --write-verification-metadata sha256 --update-locks 'org.jetbrains.kotlin:*' --update-locks 'org.jetbrains.kotlin.plugin.compose:*' --write-locks :standalone:dependencies :ui-common:dependencies :root-frontend:dependencies
+      - name: Build standalone and root-frontend debug APKs
+        run: bash gradlew --no-configuration-cache :standalone:assembleDebug :root-frontend:assembleDebug :root-frontend:lintDebug
+      - name: Upload debug APKs
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: droidbridge-debug-apk
-          path: standalone/build/outputs/apk/debug/*.apk
+          name: droidbridge-debug-apks
+          path: |
+            standalone/build/outputs/apk/debug/*.apk
+            root-frontend/build/outputs/apk/debug/*.apk
           if-no-files-found: error
       - name: Upload regenerated Gradle lockfiles
         if: always()
@@ -99,6 +129,7 @@ jobs:
             buildscript-gradle.lockfile
             standalone/gradle.lockfile
             ui-common/gradle.lockfile
+            root-frontend/gradle.lockfile
           if-no-files-found: warn
       - name: Upload regenerated dependency verification metadata
         if: always()
@@ -108,19 +139,107 @@ jobs:
           path: gradle/verification-metadata.xml
           if-no-files-found: error
 
-  rust-runtime:
-    name: Rust runtime tests
-    runs-on: ubuntu-latest
+  root-magisk-module:
+    name: Root edition debug Magisk module
+    runs-on: windows-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-33 platforms;android-34 platforms;android-35 platforms;android-36 platforms;android-37.0 build-tools;36.0.0 ndk;29.0.14206865 cmake;3.31.6
+      - name: Expose preview API 37 at the helper compiler path
+        shell: pwsh
+        run: |
+          $platforms = Join-Path $env:ANDROID_HOME 'platforms'
+          $source = Join-Path $platforms 'android-37.0'
+          $target = Join-Path $platforms 'android-37'
+          if (-not (Test-Path (Join-Path $source 'android.jar'))) {
+            throw "Android API 37 platform android.jar is missing from $source"
+          }
+          if (Test-Path $target) {
+            if (-not (Test-Path (Join-Path $target 'android.jar'))) {
+              throw "Unexpected existing Android API 37 path without android.jar: $target"
+            }
+          } else {
+            New-Item -ItemType Junction -Path $target -Target $source | Out-Null
+          }
+      - name: Write local Android SDK location
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME -replace '\\', '/'
+          "sdk.dir=$sdk" | Set-Content -Path local.properties -Encoding ascii
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/tsnet-helper/go.mod
+      - name: Install pinned cargo-ndk
+        shell: pwsh
+        run: cargo install --locked cargo-ndk --version 4.1.2
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify root Gradle toolchain declarations
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $versions = Get-Content 'gradle/libs.versions.toml' -Raw
+          if ($versions -notmatch 'agp\s*=\s*"9\.4\.0"') { throw 'AGP 9.4.0 is not declared in the version catalog' }
+          if ($versions -notmatch 'kotlin\s*=\s*"2\.5\.0"') { throw 'Kotlin 2.5.0 is not declared in the version catalog' }
+          $wrapper = Get-Content 'gradle/wrapper/gradle-wrapper.properties' -Raw
+          if ($wrapper -notmatch 'gradle-9\.6\.0-bin\.zip') { throw 'Gradle Wrapper 9.6.0 is not configured' }
+          $gradleText = (& .\gradlew.bat --version --no-daemon | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $gradleText -notmatch 'Gradle 9\.6\.0') { throw 'Gradle Wrapper 9.6.0 verification failed' }
+      - name: Refresh root Compose plugin lock
+        shell: pwsh
+        run: .\gradlew.bat --write-verification-metadata sha256 --update-locks 'org.jetbrains.kotlin.plugin.compose:*' --write-locks buildEnvironment :root-frontend:dependencies
+      - name: Build pinned Android libpcap dependency
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/build-libpcap.ps1
+      - name: Build root edition debug Magisk module
+        shell: pwsh
+        run: .\gradlew.bat --no-configuration-cache :root-frontend:assembleDebugMagiskModule
+      - name: Upload root edition debug Magisk module
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: droidbridge-debug-magisk-module
+          path: root-frontend/build/outputs/magisk/droidbridge-debug-magisk.zip
+          if-no-files-found: error
+
+  rust-runtime:
+    name: Rust workspace tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.0
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
       - name: Regenerate contract fixtures
-        run: cargo run --manifest-path rust/Cargo.toml -p contract --bin generate-contract
-      - name: Test contract and runtime crates
-        run: |
-          cargo test --manifest-path rust/Cargo.toml -p contract --test i1_contract
-          cargo test --manifest-path rust/Cargo.toml -p runtime --lib
-          cargo test --manifest-path rust/Cargo.toml -p runtime --test i8_vis
+        run: cargo run --locked --manifest-path rust/Cargo.toml -p contract --bin generate-contract
+      - name: Test every Rust workspace crate and target
+        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace
+
+  tools-and-go:
+    name: Tool tests and Go helper tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test Python tooling
+        run: python -m unittest discover -s tools -p "test_*.py"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/tsnet-helper/go.mod
+      - name: Test Tailscale helper
+        working-directory: go/tsnet-helper
+        run: go test ./...
