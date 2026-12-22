@@ -860,7 +860,7 @@ impl VisualObservationCache {
         if self.stream_id.as_deref() == Some(stream_id) {
             return Ok(());
         }
-        eprintln!("VISUAL_STREAM_ROTATE current={:?} next={}", self.stream_id, stream_id);
+        eprintln!("VISUAL_STREAM_ROTATE test={:?} current={:?} next={}", std::thread::current().name(), self.stream_id, stream_id);
         // A new runtime fence is a new authority domain. Nothing from the previous host/session
         // may survive into this stream, including leases, observations, cursors, or UI state.
         self.records.clear();
@@ -974,6 +974,7 @@ impl VisualObservationCache {
         record.scope_key = scope_key.clone();
         record.version = version;
         self.scope_versions.insert(scope_key.clone(), version);
+        eprintln!("VISUAL_COMPLETE test={:?} id={} screen={} previous={} version={} scope={}", std::thread::current().name(), observation_id, screen, previous, version, scope_key);
         self.complete(record);
         self.event_sequence = sequence;
         self.events.push_back(VisualEventFact {
@@ -1113,7 +1114,7 @@ impl VisualObservationCache {
         });
         if stale {
             if let Some(record) = self.records.get(key) {
-                eprintln!("VISUAL_PIN_VERSION_STALE key={} scope={} record={} current={:?}", key, record.scope_key, record.version, self.scope_versions.get(&record.scope_key));
+                eprintln!("VISUAL_PIN_VERSION_STALE test={:?} key={} scope={} record={} current={:?}", std::thread::current().name(), key, record.scope_key, record.version, self.scope_versions.get(&record.scope_key));
             }
             self.remove(key);
             return Err(stale_reference());
