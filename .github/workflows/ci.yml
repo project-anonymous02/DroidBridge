@@ -167,9 +167,17 @@ jobs:
         shell: pwsh
         run: cargo install --locked cargo-ndk --version 4.1.2
       - uses: gradle/actions/setup-gradle@v4
-      - name: Verify pinned Windows toolchain
+      - name: Verify root Gradle toolchain declarations
         shell: pwsh
-        run: pwsh -NoProfile -File tools/check-toolchain.ps1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $versions = Get-Content 'gradle/libs.versions.toml' -Raw
+          if ($versions -notmatch 'agp\s*=\s*"9\.4\.0"') { throw 'AGP 9.4.0 is not declared in the version catalog' }
+          if ($versions -notmatch 'kotlin\s*=\s*"2\.5\.0"') { throw 'Kotlin 2.5.0 is not declared in the version catalog' }
+          $wrapper = Get-Content 'gradle/wrapper/gradle-wrapper.properties' -Raw
+          if ($wrapper -notmatch 'gradle-9\.6\.0-bin\.zip') { throw 'Gradle Wrapper 9.6.0 is not configured' }
+          $gradleText = (& .\gradlew.bat --version --no-daemon | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $gradleText -notmatch 'Gradle 9\.6\.0') { throw 'Gradle Wrapper 9.6.0 verification failed' }
       - name: Build pinned Android libpcap dependency
         shell: pwsh
         run: pwsh -NoProfile -File tools/build-libpcap.ps1
