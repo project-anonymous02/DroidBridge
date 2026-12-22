@@ -464,6 +464,21 @@ pub(super) async fn execute_second_screen<A: ArtifactPort, P: VisualPrimitivePor
     if result.is_ok() && works_there {
         agent_has_the_app(observations, envelope.admitted_at_ms)?;
     }
+    if result.is_err() && matches!(envelope.call, VisualCall::Observe(_)) {
+        if let Ok(mut cache) = observations.lock() {
+            let stream_id = super::visual_stream_id(execution);
+            let _ = cache.append_event(
+                "observation.failed",
+                "second",
+                0,
+                &stream_id,
+                &envelope.admitted_at,
+                None,
+                None,
+                Some(execution.execution_id.as_str().to_owned()),
+            );
+        }
+    }
     if result.is_ok() {
         let event_type = match &envelope.call {
             VisualCall::SecondScreen(VisualSecondScreenInput::Open { .. }) => Some("second_screen.opened"),
@@ -859,7 +874,7 @@ pub(super) fn press_label<P: VisualPrimitivePort>(
             scene.display.display_generation,
             &stream_id,
             &envelope.admitted_at,
-            step.observation_id.as_ref().map(|id| id.as_str().to_owned()),
+            step.observation_id.clone(),
             event_record.as_ref().map(|record| record.version),
             Some(execution.execution_id.as_str().to_owned()),
         );
@@ -871,7 +886,7 @@ pub(super) fn press_label<P: VisualPrimitivePort>(
             if let Ok(mut cache) = observations.lock() {
                 let _ = cache.append_event(
                     "interaction.failed", "second", scene.display.display_generation,
-                    &stream_id, &envelope.admitted_at, step.observation_id.as_ref().map(|id| id.as_str().to_owned()),
+                    &stream_id, &envelope.admitted_at, step.observation_id.clone(),
                     event_record.as_ref().map(|record| record.version),
                     Some(execution.execution_id.as_str().to_owned()),
                 );
@@ -882,7 +897,7 @@ pub(super) fn press_label<P: VisualPrimitivePort>(
     if let Ok(mut cache) = observations.lock() {
         let _ = cache.append_event(
             "interaction.completed", "second", scene.display.display_generation,
-            &stream_id, &envelope.admitted_at, step.observation_id.as_ref().map(|id| id.as_str().to_owned()),
+            &stream_id, &envelope.admitted_at, step.observation_id.clone(),
             event_record.as_ref().map(|record| record.version),
             Some(execution.execution_id.as_str().to_owned()),
         );

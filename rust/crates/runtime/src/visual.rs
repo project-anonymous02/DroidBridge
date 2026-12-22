@@ -901,7 +901,7 @@ impl VisualObservationCache {
         display_generation: u64,
         stream_id: &str,
         occurred_at: &str,
-        observation_id: Option<String>,
+        observation_id: Option<UuidV4>,
         observation_version: Option<u64>,
         correlation_id: Option<String>,
     ) -> Result<u64, DomainError> {
@@ -1012,7 +1012,7 @@ impl VisualObservationCache {
             display_generation,
             stream_id,
             occurred_at,
-            Some(record.observation_id.as_str().to_owned()),
+            Some(record.observation_id.clone()),
             Some(version),
             Some(correlation_id.to_owned()),
         )
@@ -2079,7 +2079,7 @@ fn press_label<P: VisualPrimitivePort>(
         let _ = cache.append_event(
             "interaction.started", "main", display_generation, &stream_id,
             &envelope.admitted_at,
-            step.observation_id.as_ref().map(|id| id.as_str().to_owned()),
+            step.observation_id.clone(),
             event_record.as_ref().map(|record| record.version),
             Some(execution.execution_id.as_str().to_owned()),
         );
@@ -2125,7 +2125,7 @@ fn press_label<P: VisualPrimitivePort>(
             let _ = cache.append_event(
                 "interaction.failed", "main", display_generation, &stream_id,
                 &envelope.admitted_at,
-                step.observation_id.as_ref().map(|id| id.as_str().to_owned()),
+                step.observation_id.clone(),
                 event_record.as_ref().map(|record| record.version),
                 Some(execution.execution_id.as_str().to_owned()),
             );
@@ -2136,7 +2136,7 @@ fn press_label<P: VisualPrimitivePort>(
         let _ = cache.append_event(
             "interaction.completed", "main", display_generation, &stream_id,
             &envelope.admitted_at,
-            step.observation_id.as_ref().map(|id| id.as_str().to_owned()),
+            step.observation_id.clone(),
             event_record.as_ref().map(|record| record.version),
             Some(execution.execution_id.as_str().to_owned()),
         );
@@ -3529,7 +3529,6 @@ mod observation_sync_tests {
     fn versions_and_event_sequences_are_monotonic_per_scope() {
         let mut cache = VisualObservationCache::default();
         let first = record(false);
-        let first_id = first.observation_id.clone();
         let (version_one, sequence_one) = cache.complete_versioned(first, "runtime-a", "t1").unwrap();
         let second = record(false);
         let (version_two, sequence_two) = cache.complete_versioned(second, "runtime-a", "t2").unwrap();

@@ -834,6 +834,9 @@ mod tests {
             notice: None,
             observation_id: UuidV4::parse("99000000-0000-4000-8000-000000000001").unwrap(),
             observed_at: "2026-09-22T00:00:00.000Z".to_owned(),
+            observation_version: 0,
+            stream_id: "automation-test".to_owned(),
+            stream_sequence: 0,
             display: DisplayGeometry {
                 width: 1080,
                 height: 2400,
