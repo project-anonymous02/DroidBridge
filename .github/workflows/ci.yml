@@ -136,6 +136,51 @@ jobs:
           path: gradle/verification-metadata.xml
           if-no-files-found: error
 
+  root-magisk-module:
+    name: Root edition debug Magisk module
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;29.0.14206865 cmake;3.31.6
+      - name: Write local Android SDK location
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME -replace '\\', '/'
+          "sdk.dir=$sdk" | Set-Content -Path local.properties -Encoding ascii
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/tsnet-helper/go.mod
+      - name: Install pinned cargo-ndk
+        shell: pwsh
+        run: cargo install --locked cargo-ndk --version 4.1.2
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify pinned Windows toolchain
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/check-toolchain.ps1
+      - name: Build pinned Android libpcap dependency
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/build-libpcap.ps1
+      - name: Build root edition debug Magisk module
+        shell: pwsh
+        run: .\gradlew.bat --no-configuration-cache :root-frontend:assembleDebugMagiskModule
+      - name: Upload root edition debug Magisk module
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: droidbridge-debug-magisk-module
+          path: root-frontend/build/outputs/magisk/droidbridge-debug-magisk.zip
+          if-no-files-found: error
+
   rust-runtime:
     name: Rust workspace tests
     runs-on: ubuntu-latest
@@ -150,3 +195,21 @@ jobs:
         run: cargo run --locked --manifest-path rust/Cargo.toml -p contract --bin generate-contract
       - name: Test every Rust workspace crate and target
         run: cargo test --locked --manifest-path rust/Cargo.toml --workspace
+
+  tools-and-go:
+    name: Tool tests and Go helper tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test Python tooling
+        run: python -m unittest discover -s tools -p "test_*.py"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/tsnet-helper/go.mod
+      - name: Test Tailscale helper
+        working-directory: go/tsnet-helper
+        run: go test ./...
