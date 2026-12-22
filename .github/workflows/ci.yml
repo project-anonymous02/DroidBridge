@@ -8,24 +8,44 @@ on:
       - "standalone/**"
       - "ui-common/**"
       - "root-frontend/**"
+      - "magisk/**"
+      - "go/**"
+      - "tools/**"
       - "gradle/**"
       - "**/gradle.lockfile"
       - "buildscript-gradle.lockfile"
+      - "settings-gradle.lockfile"
       - "*.gradle.kts"
       - "gradle.properties"
-      - ".github/workflows/ci.yml"
+      - "release-config.properties"
+      - "THIRD_PARTY_NOTICES.txt"
+      - "gradlew"
+      - "gradlew.bat"
+      - ".github/actions/**"
+      - ".github/scripts/**"
+      - ".github/workflows/**"
   pull_request:
     paths:
       - "rust/**"
       - "standalone/**"
       - "ui-common/**"
       - "root-frontend/**"
+      - "magisk/**"
+      - "go/**"
+      - "tools/**"
       - "gradle/**"
       - "**/gradle.lockfile"
       - "buildscript-gradle.lockfile"
+      - "settings-gradle.lockfile"
       - "*.gradle.kts"
       - "gradle.properties"
-      - ".github/workflows/ci.yml"
+      - "release-config.properties"
+      - "THIRD_PARTY_NOTICES.txt"
+      - "gradlew"
+      - "gradlew.bat"
+      - ".github/actions/**"
+      - ".github/scripts/**"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 permissions:
@@ -37,8 +57,9 @@ concurrency:
 
 jobs:
   android-debug:
-    name: Android debug APK
+    name: Android debug APKs and Android Rust lint
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -52,15 +73,19 @@ jobs:
         run: |
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install Rust Android targets
-        run: rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
       - name: Install pinned cargo-ndk
         run: |
           cargo install --locked cargo-ndk --version 4.1.2
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo ndk --version
+      - name: Lint Android Rust targets (daemon, supervisor, app_native)
+        run: cargo ndk -t arm64-v8a --platform 33 clippy --locked -p daemon -p supervisor -p app_native --all-targets --features daemon/debug-module -- -D warnings
+      - name: Lint Android Rust runtime
+        run: cargo ndk -t arm64-v8a --platform 33 clippy --locked -p runtime -- -D warnings
       - uses: gradle/actions/setup-gradle@v4
       - name: Register pinned Linux AAPT2 checksum
         run: |
@@ -80,15 +105,17 @@ jobs:
           PY
       - name: Refresh Kotlin dependency locks
         run: |
-          bash gradlew --write-verification-metadata sha256 --update-locks 'org.jetbrains.kotlin:*' --write-locks :standalone:dependencies :ui-common:dependencies
-      - name: Build debug APK
-        run: bash gradlew --no-configuration-cache :standalone:assembleDebug
-      - name: Upload debug APK
+          bash gradlew --write-verification-metadata sha256 --update-locks 'org.jetbrains.kotlin:*' --write-locks :standalone:dependencies :ui-common:dependencies :root-frontend:dependencies
+      - name: Build standalone and root-frontend debug APKs
+        run: bash gradlew --no-configuration-cache :standalone:assembleDebug :root-frontend:assembleDebug :root-frontend:lintDebug
+      - name: Upload debug APKs
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: droidbridge-debug-apk
-          path: standalone/build/outputs/apk/debug/*.apk
+          name: droidbridge-debug-apks
+          path: |
+            standalone/build/outputs/apk/debug/*.apk
+            root-frontend/build/outputs/apk/debug/*.apk
           if-no-files-found: error
       - name: Upload regenerated Gradle lockfiles
         if: always()
@@ -99,6 +126,7 @@ jobs:
             buildscript-gradle.lockfile
             standalone/gradle.lockfile
             ui-common/gradle.lockfile
+            root-frontend/gradle.lockfile
           if-no-files-found: warn
       - name: Upload regenerated dependency verification metadata
         if: always()
@@ -109,18 +137,16 @@ jobs:
           if-no-files-found: error
 
   rust-runtime:
-    name: Rust runtime tests
+    name: Rust workspace tests
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.98.0
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
       - name: Regenerate contract fixtures
-        run: cargo run --manifest-path rust/Cargo.toml -p contract --bin generate-contract
-      - name: Test contract and runtime crates
-        run: |
-          cargo test --manifest-path rust/Cargo.toml -p contract --test i1_contract
-          cargo test --manifest-path rust/Cargo.toml -p runtime --lib
-          cargo test --manifest-path rust/Cargo.toml -p runtime --test i8_vis
+        run: cargo run --locked --manifest-path rust/Cargo.toml -p contract --bin generate-contract
+      - name: Test every Rust workspace crate and target
+        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace
