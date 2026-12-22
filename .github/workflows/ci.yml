@@ -75,6 +75,7 @@ jobs:
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@1.98.0
         with:
+          components: clippy
           targets: aarch64-linux-android,x86_64-linux-android
       - name: Install pinned cargo-ndk
         run: |
