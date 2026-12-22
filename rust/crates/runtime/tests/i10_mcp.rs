@@ -3,7 +3,7 @@
 
 use domain::DomainError;
 use runtime::{
-    McpArtifactReply, McpFacade, McpHost, McpRequest, McpResponse, PortFuture, mcp_resource_cursor,
+    McpArtifactReply, McpFacade, McpHost, McpRequest, McpResponse, McpScreenReadReply, PortFuture, mcp_resource_cursor,
     mcp_resource_cursor_ref,
 };
 use serde_json::{Value, json};
@@ -102,6 +102,23 @@ impl McpHost for RecordingHost {
             })
         })
     }
+
+
+    fn read_screen<'a>(&'a self, screen: String) -> PortFuture<'a, Result<McpScreenReadReply, DomainError>> {
+        Box::pin(async move {
+            if screen != "main" && screen != "second" {
+                return Err(DomainError::invalid("unknown screen"));
+            }
+            let bytes = b"\xff\xd8droidbridge-test-image\xff\xd9";
+            let mut descriptor = tempfile();
+            descriptor.write_all(bytes).unwrap();
+            descriptor.seek(SeekFrom::Start(0)).unwrap();
+            Ok(McpScreenReadReply {
+                payload: json!({"screen":screen,"mime":"image/jpeg","size":bytes.len()}),
+                descriptor,
+            })
+        })
+    }
 }
 
 fn tempfile() -> std::fs::File {
@@ -177,6 +194,55 @@ fn with_header(mut request: McpRequest, name: &str, value: Option<&str>) -> McpR
 
 fn json_body(response: &McpResponse) -> Value {
     serde_json::from_slice(response.body.as_ref().expect("JSON body")).unwrap()
+}
+
+#[tokio::test]
+async fn mcp_read_rejects_unknown_screen_names_before_reaching_the_host() {
+    let (facade, host) = facade();
+    let response = facade
+        .handle(
+            request(
+                "tools/call",
+                None,
+                &body(json!(43), "tools/call", json!({
+                    "name":"read",
+                    "arguments":{"screen":"third"},
+                    "_meta":meta()
+                })),
+            ),
+            TOKEN,
+        )
+        .await;
+    assert_eq!(json_body(&response)["error"]["code"], -32602);
+    assert!(host.submitted().is_empty());
+    assert!(host.queries().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_read_is_a_separate_native_image_tool_and_does_not_submit_a_visual_artifact_call() {
+    let (facade, host) = facade();
+    let response = facade
+        .handle(
+            request(
+                "tools/call",
+                None,
+                &body(json!(44), "tools/call", json!({
+                    "name":"read",
+                    "arguments":{"screen":"main"},
+                    "_meta":meta()
+                })),
+            ),
+            TOKEN,
+        )
+        .await;
+    assert_eq!(response.status, 200);
+    let result = json_body(&response)["result"].clone();
+    assert_eq!(result["content"][0]["type"], "text");
+    assert_eq!(result["content"][1]["type"], "image");
+    assert_eq!(result["content"][1]["mimeType"], "image/jpeg");
+    assert_eq!(result["structuredContent"]["screen"], "main");
+    assert!(host.submitted().is_empty());
+    assert!(host.queries().is_empty());
 }
 
 fn tool_call(name: &str, arguments: Value) -> McpRequest {
@@ -268,6 +334,13 @@ async fn i10_g04_supported_method_set_is_exactly_the_five_2026_methods() {
     let contract_schema: Value = serde_json::from_slice(&artifact.bytes).unwrap();
     let definitions = &contract_schema["schemas"]["public_request"]["$defs"];
     for tool in tools {
+        if tool["name"] == "read" {
+            assert_eq!(tool["inputSchema"]["required"], json!(["screen"]));
+            assert_eq!(tool["inputSchema"]["properties"]["screen"]["enum"], json!(["main", "second"]));
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+            continue;
+        }
         for schema in [&tool["inputSchema"], &tool["outputSchema"]] {
             assert_schema_refs_resolve(schema, schema);
         }

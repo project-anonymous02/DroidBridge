@@ -11,6 +11,7 @@ import android.view.Display
 import android.view.Surface
 import android.view.WindowManager
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.util.concurrent.Callable
 import kotlinx.coroutines.Dispatchers
@@ -130,6 +131,22 @@ internal class VisualImageEncoder(private val context: Context) {
         } ?: throw AndroidExecutionException("IO_ERROR")
         if (leftovers.any { file -> !file.delete() }) {
             throw AndroidExecutionException("IO_ERROR")
+        }
+    }
+
+    /** Encodes one live frame without creating a cache or artifact file. */
+    suspend fun encodeMemory(bitmap: Bitmap): ByteArray = withTimeout(PHASE_TIMEOUT_MS) {
+        withContext(Dispatchers.Default) {
+            ByteArrayOutputStream().use { output ->
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) {
+                    throw AndroidExecutionException("IO_ERROR")
+                }
+                output.toByteArray().also { bytes ->
+                    if (bytes.isEmpty() || bytes.size.toLong() > EncodedVisualImage.MAX_ENCODED_BYTES) {
+                        throw AndroidExecutionException("RESOURCE_LIMIT")
+                    }
+                }
+            }
         }
     }
 

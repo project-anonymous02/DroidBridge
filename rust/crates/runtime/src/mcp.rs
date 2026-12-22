@@ -25,12 +25,13 @@ pub const MCP_DEBUG_PORT: u16 = 18765;
 pub const MCP_ROOT_STABLE_PORT: u16 = 8766;
 pub const MCP_ROOT_DEBUG_PORT: u16 = 18766;
 /// The R-TOOL-001 mother tools in their fixed `tools/list` order.
-pub const MCP_TOOL_NAMES: [&str; 8] = [
+pub const MCP_TOOL_NAMES: [&str; 9] = [
     "context",
     "filesystem",
     "command",
     "network",
     "visual",
+    "read",
     "android",
     "automation",
     "task_control",
@@ -105,7 +106,7 @@ const fn presentation(name: &str) -> ToolPresentation {
         b"visual" => (
             "Screen",
             concat!(
-                "- Observe, view images or interact. observe returns UI controls by default; request include_image=true only when visual appearance or image-only content is needed.\n",
+                "- Observe, view images or interact. observe returns UI controls by default; request include_image=true only when visual appearance or image-only content is needed. The separate read tool returns actual rendered screen pixels as native MCP image content, without OCR or UI-node dependence.\n",
                 "- To read text or find a labelled control, observe with include_image=false. For what only a picture shows, include_nodes=false.\n",
                 "- Coordinates: current observation_id and native display pixels. One observation_id serves any number of coordinate inputs for 5 minutes, as long as the same app is in front and the same control is at that spot.\n",
                 "- When the user shares their screen with you live, you already see it: observe once with screen=\"main\", include_image=false and include_nodes=false, then send inputs with that observation_id. Take a screenshot only when the live picture is not clear enough.\n",
@@ -426,8 +427,15 @@ pub struct McpResponse {
 #[derive(Debug)]
 pub struct McpArtifactReply {
     pub payload: Value,
-    /// Exactly one read-only descriptor for a successful `read`, and none otherwise.
+    /// Exactly one read-only descriptor for an artifact read, and none otherwise.
     pub descriptor: Option<std::fs::File>,
+}
+
+/// A live screen read. Its descriptor is transient and is never published to ArtifactPort.
+#[derive(Debug)]
+pub struct McpScreenReadReply {
+    pub payload: Value,
+    pub descriptor: std::fs::File,
 }
 
 /// At most this many resources are listed per `resources/list` page (S-MCP-006).
@@ -508,6 +516,13 @@ pub trait McpHost: Send + Sync {
         &'a self,
         query: Value,
     ) -> PortFuture<'a, Result<McpArtifactReply, DomainError>>;
+
+    /// Captures one live screen frame without publishing it to persistent artifact storage.
+    fn read_screen<'a>(&'a self, _screen: String) -> PortFuture<'a, Result<McpScreenReadReply, DomainError>> {
+        Box::pin(async {
+            Err(DomainError::new(ErrorCode::CapabilityUnavailable, "live screen read is unavailable on this host"))
+        })
+    }
 }
 
 pub struct McpFacade<H> {
@@ -765,6 +780,112 @@ impl<H: McpHost> McpFacade<H> {
         .unwrap_or_else(|| ("params.arguments".to_owned(), reason))
     }
 
+    async fn read_tool(&self, id: Value, arguments: &Map<String, Value>) -> McpResponse {
+        if !only_keys(arguments, &["screen"]) {
+            return invalid_params(id, field_detail("params.arguments", "expected only screen"));
+        }
+        let Some(screen) = arguments.get("screen").and_then(Value::as_str)
+            .filter(|screen| matches!(*screen, "main" | "second"))
+        else {
+            return invalid_params(id, field_detail("params.arguments.screen", "expected main or second"));
+        };
+        let request_id = match new_uuid() {
+            Ok(request_id) => request_id,
+            Err(error) => return self.tool_failure(id, "read", error.code, error.reason, false),
+        };
+        let reply = match self.host.read_screen(screen.to_owned()).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                return self.call_failure(
+                    id,
+                    "read",
+                    error.code,
+                    error.reason,
+                    false,
+                    &request_id,
+                    CallStage::Failed,
+                );
+            }
+        };
+        let payload = reply.payload;
+        let expected_size = payload.get("size").and_then(Value::as_u64);
+        if payload.get("mime").and_then(Value::as_str).is_some_and(|mime| mime != "image/jpeg") {
+            return self.call_failure(
+                id,
+                "read",
+                ErrorCode::IoError,
+                "live image MIME type is unsupported",
+                false,
+                &request_id,
+                CallStage::Failed,
+            );
+        }
+        let bytes = match tokio::task::spawn_blocking(move || {
+            let mut descriptor = reply.descriptor;
+            let mut bytes = Vec::new();
+            descriptor.by_ref().take((8 * 1_024 * 1_024 + 1) as u64)
+                .read_to_end(&mut bytes).map(|_| bytes)
+        }).await {
+            Ok(Ok(bytes)) => bytes,
+            _ => {
+                return self.call_failure(
+                    id,
+                    "read",
+                    ErrorCode::IoError,
+                    "live image pipe could not be read",
+                    false,
+                    &request_id,
+                    CallStage::Failed,
+                );
+            }
+        };
+        if bytes.is_empty() || bytes.len() > 8 * 1_024 * 1_024
+            || expected_size.is_some_and(|size| size != bytes.len() as u64)
+        {
+            return self.call_failure(
+                id,
+                "read",
+                ErrorCode::IoError,
+                "live image size did not match its metadata",
+                false,
+                &request_id,
+                CallStage::Failed,
+            );
+        }
+        let mut structured = payload;
+        if let Some(object) = structured.as_object_mut() {
+            object.insert("screen".to_owned(), Value::String(screen.to_owned()));
+        }
+        let text = format!("Read the current rendered pixels of the {screen} screen.");
+        let response_id = id.clone();
+        let response = rpc_result(
+            id,
+            json!({
+                "resultType": "complete",
+                "content": [
+                    {"type":"text", "text":text},
+                    {"type":"image", "data":STANDARD.encode(bytes), "mimeType":"image/jpeg"},
+                    stage_note(&request_id, CallStage::Completed)
+                ],
+                "structuredContent": structured,
+                "isError": false,
+                "_meta": self.call_meta(&request_id, CallStage::Completed)
+            }),
+        );
+        if response.body.as_ref().is_some_and(|body| body.len() > MCP_RESPONSE_LIMIT_BYTES) {
+            return self.call_failure(
+                response_id,
+                "read",
+                ErrorCode::ResourceLimit,
+                "the rendered image exceeds the MCP response limit",
+                false,
+                &request_id,
+                CallStage::Completed,
+            );
+        }
+        response
+    }
+
     async fn call_tool(
         &self,
         id: Value,
@@ -793,18 +914,18 @@ impl<H: McpHost> McpFacade<H> {
         else {
             return invalid_params(id, field_detail("params.name", "not an advertised tool"));
         };
-        let Some(arguments) = params["arguments"]
-            .as_object()
-            .filter(|arguments| only_keys(arguments, &["action", "input"]))
-        else {
+        let Some(arguments) = params["arguments"].as_object() else {
+            return invalid_params(id, field_detail("params.arguments", "expected an object"));
+        };
+        if name == "read" {
+            return self.read_tool(id, arguments).await;
+        }
+        if !only_keys(arguments, &["action", "input"]) {
             return invalid_params(
                 id,
-                field_detail(
-                    "params.arguments",
-                    "expected an object with only action and input",
-                ),
+                field_detail("params.arguments", "expected an object with only action and input"),
             );
-        };
+        }
         // A failure this facade answers itself is named the way the Runtime names one, so a caller
         // reads `<tool>.<action>` from either.
         let operation = match arguments["action"].as_str() {
@@ -1800,6 +1921,23 @@ fn tool_definitions() -> Result<Value, DomainError> {
         .ok_or_else(generated_contract_invalid)?;
     let mut tools = Vec::with_capacity(MCP_TOOL_NAMES.len());
     for name in MCP_TOOL_NAMES {
+        if name == "read" {
+            tools.push(json!({
+                "name": "read",
+                "title": "Read screen",
+                "description": "Read the actual rendered pixels of exactly one live display. Use screen=main for the user's main display or screen=second for the DroidBridge second screen. Returns native MCP image content, not OCR or accessibility nodes. Captures transiently in memory; does not create image files or persistent artifacts. Secure/DRM-protected content remains subject to Android capture restrictions.",
+                "inputSchema": {
+                    "type":"object",
+                    "properties":{"screen":{"type":"string","enum":["main","second"]}},
+                    "required":["screen"],
+                    "additionalProperties":false,
+                    "examples":[{"screen":"main"}]
+                },
+                "outputSchema": {"type":"object"},
+                "annotations": {"title":"Read screen","readOnlyHint":true,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}
+            }));
+            continue;
+        }
         let mut input = variants
             .iter()
             .find(|variant| variant.pointer("/properties/tool/const") == Some(&json!(name)))

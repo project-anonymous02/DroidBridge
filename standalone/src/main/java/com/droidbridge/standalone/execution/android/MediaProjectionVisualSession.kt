@@ -30,6 +30,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 internal class MediaProjectionVisualController(
     private val service: Service,
@@ -196,16 +199,38 @@ private class MediaProjectionVisualSession private constructor(
             image.close()
         }
         try {
-            val encoded = encoder.encodeAuto(bitmap)
-            try {
-                val completed = display.snapshot()
-                if (completed != admitted || encoded.width != admitted.width || encoded.height != admitted.height) {
-                    throw AndroidExecutionException("STALE_AUTHORITY")
+            val completed = display.snapshot()
+            if (completed != admitted || bitmap.width != admitted.width || bitmap.height != admitted.height) {
+                throw AndroidExecutionException("STALE_AUTHORITY")
+            }
+            if (input["memory_only"]?.jsonPrimitive?.contentOrNull == "true") {
+                val bytes = encoder.encodeMemory(bitmap)
+                if (display.snapshot() != admitted) throw AndroidExecutionException("STALE_AUTHORITY")
+                val lease = InMemoryImageTransport.create(bytes)
+                AndroidExecutionResult(
+                    buildJsonObject {
+                        put("format", "jpeg")
+                        put("mime", "image/jpeg")
+                        put("size", bytes.size)
+                        put("width", bitmap.width)
+                        put("height", bitmap.height)
+                        put("display", admitted.geometryJson())
+                        put("display_generation", admitted.generation)
+                    }.toString().encodeToByteArray(),
+                    listOf(RoleDescriptor("visual_encoded_image", lease.takeReadDescriptor())),
+                )
+            } else {
+                val encoded = encoder.encodeAuto(bitmap)
+                try {
+                    val afterEncode = display.snapshot()
+                    if (afterEncode != admitted || encoded.width != admitted.width || encoded.height != admitted.height) {
+                        throw AndroidExecutionException("STALE_AUTHORITY")
+                    }
+                    encoded.transfer(admitted)
+                } catch (error: Throwable) {
+                    encoded.discard()
+                    throw error
                 }
-                encoded.transfer(admitted)
-            } catch (error: Throwable) {
-                encoded.discard()
-                throw error
             }
         } finally {
             bitmap.recycle()
@@ -372,7 +397,12 @@ private fun Image.toBitmap(width: Int, height: Int): Bitmap {
 }
 
 private fun JsonObject.expectedProjectionDisplay(): VisualDisplaySnapshot {
-    if (keys != setOf("display", "display_generation")) {
+    if (keys != setOf("display", "display_generation") &&
+        keys != setOf("display", "display_generation", "memory_only")
+    ) {
+        throw AndroidExecutionException("INVALID_ARGUMENT")
+    }
+    if (containsKey("memory_only") && getValue("memory_only").jsonPrimitive.contentOrNull != "true") {
         throw AndroidExecutionException("INVALID_ARGUMENT")
     }
     val geometry = get("display")?.jsonObject ?: throw AndroidExecutionException("INVALID_ARGUMENT")

@@ -9,7 +9,7 @@ use jni::{
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jstring},
 };
 use runtime::{
-    MCP_DEBUG_PORT, MCP_STABLE_PORT, McpArtifactReply, McpFacade, McpHost, McpListener, PortFuture,
+    MCP_DEBUG_PORT, MCP_STABLE_PORT, McpArtifactReply, McpFacade, McpHost, McpListener, McpScreenReadReply, PortFuture,
     RemoteAccessManager, RemoteStore, RemoteTransport,
 };
 use serde_json::{Value, json};
@@ -248,6 +248,10 @@ impl McpHost for KotlinMcpHost {
                 .await
         })
     }
+
+    fn read_screen<'a>(&'a self, screen: String) -> PortFuture<'a, Result<McpScreenReadReply, DomainError>> {
+        Box::pin(self.on_host_thread(move || bridge::read_screen(&screen)))
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -351,6 +355,45 @@ mod bridge {
         })
     }
 
+    pub(super) fn read_screen(screen: &str) -> Result<McpScreenReadReply, DomainError> {
+        let bridge = MCP_HOST_BRIDGE.get().ok_or_else(unavailable)?;
+        let vm = JavaVM::singleton()
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "Java VM is unavailable"))?;
+        let (payload, descriptor) = vm.attach_current_thread(
+            |env| -> jni::errors::Result<(Option<Vec<u8>>, Option<fs::File>)> {
+                let screen = env.new_string(screen)?;
+                let slot = env.new_int_array(1)?;
+                slot.set_region(env, 0, &[-1])?;
+                let result = env.call_static_method(
+                    &**bridge,
+                    jni_str!("readScreen"),
+                    jni_sig!("(Ljava/lang/String;[I)[B"),
+                    &[JValue::Object(screen.as_ref()), JValue::Object(slot.as_ref())],
+                );
+                let result = match result {
+                    Ok(value) => value.into_object()?,
+                    Err(error) => {
+                        env.exception_clear();
+                        return Err(error);
+                    }
+                };
+                let mut raw = [-1];
+                slot.get_region(env, 0, &mut raw)?;
+                let descriptor = (raw[0] >= 0).then(|| unsafe { fs::File::from_raw_fd(raw[0]) });
+                if result.is_null() {
+                    return Ok((None, descriptor));
+                }
+                let bytes = env.cast_local::<JByteArray>(result)?;
+                Ok((Some(env.convert_byte_array(&bytes)?), descriptor))
+            },
+        ).map_err(|_| DomainError::new(ErrorCode::IoError, "MCP screen read bridge failed"))?;
+        let payload = payload.ok_or_else(unavailable)?;
+        let payload: Value = serde_json::from_slice(&payload)
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "MCP screen read metadata is invalid"))?;
+        let descriptor = descriptor.ok_or_else(unavailable)?;
+        Ok(McpScreenReadReply { payload, descriptor })
+    }
+
     fn unavailable() -> DomainError {
         DomainError::new(
             ErrorCode::CapabilityUnavailable,
@@ -368,6 +411,10 @@ mod bridge {
     }
 
     pub(super) fn query_artifacts(_query: &[u8]) -> Result<McpArtifactReply, DomainError> {
+        Err(unavailable())
+    }
+
+    pub(super) fn read_screen(_screen: &str) -> Result<McpScreenReadReply, DomainError> {
         Err(unavailable())
     }
 

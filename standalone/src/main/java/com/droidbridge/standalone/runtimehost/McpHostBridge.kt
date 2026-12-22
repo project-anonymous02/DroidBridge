@@ -7,6 +7,13 @@ import java.util.concurrent.atomic.AtomicReference
 internal const val MCP_ARTIFACT_ROLE = "mcp_artifact"
 internal const val ARTIFACT_QUERY_TIMEOUT_MILLIS = 30_000L
 
+internal class McpScreenReadReply(
+    val payload: ByteArray,
+    val descriptor: ParcelFileDescriptor,
+) : Closeable {
+    override fun close() = descriptor.close()
+}
+
 /** One S-MCP-006 artifact query answer; a `read` carries its one read-only descriptor. */
 internal class McpArtifactQueryReply(
     val payload: ByteArray,
@@ -26,10 +33,25 @@ internal class McpArtifactQueryReply(
  */
 internal object McpHostBridge {
     private val host = AtomicReference<RuntimeHostController?>(null)
+    private val screenReader = AtomicReference<((String) -> McpScreenReadReply)?>(null)
 
     fun install(controller: RuntimeHostController) {
         host.set(controller)
     }
+
+    fun installScreenReader(reader: (String) -> McpScreenReadReply) {
+        screenReader.set(reader)
+    }
+
+    @JvmStatic
+    fun readScreen(screen: String, descriptor: IntArray): ByteArray? = runCatching {
+        require(descriptor.size == 1 && descriptor[0] == -1)
+        val reader = screenReader.get() ?: error("screen reader is unavailable")
+        reader(screen).use { reply ->
+            descriptor[0] = reply.descriptor.detachFd()
+            reply.payload
+        }
+    }.getOrNull()
 
     @JvmStatic
     fun submit(envelope: ByteArray): ByteArray? {

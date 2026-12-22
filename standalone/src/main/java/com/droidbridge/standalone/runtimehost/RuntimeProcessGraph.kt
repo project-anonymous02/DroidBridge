@@ -8,11 +8,11 @@ import com.droidbridge.secondscreen.MainScreenNotice
 import com.droidbridge.standalone.BuildConfig
 import com.droidbridge.standalone.execution.android.AndroidConnectivityAccess
 import com.droidbridge.standalone.execution.android.AndroidExecutionBridge
-import com.droidbridge.standalone.execution.android.AndroidExecutionException
 import com.droidbridge.standalone.execution.android.AndroidExecutionRegistry
 import com.droidbridge.standalone.execution.android.AndroidMotherToolAdapter
 import com.droidbridge.standalone.execution.android.AndroidMotherToolPlatformAccess
 import com.droidbridge.standalone.execution.android.AndroidExecutionRequest
+import com.droidbridge.standalone.execution.android.AndroidExecutionException
 import com.droidbridge.standalone.execution.android.AndroidExecutionResult
 import com.droidbridge.standalone.execution.android.AndroidContentResolverAccess
 import com.droidbridge.standalone.execution.android.AndroidNetworkSnapshotAdapter
@@ -31,7 +31,13 @@ import com.droidbridge.standalone.execution.android.VisualFrameworkAdapter
 import com.droidbridge.standalone.execution.android.VisualImageEncoder
 import com.droidbridge.standalone.execution.android.VisualSceneActivity
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.put
 
 internal class RuntimeProcessGraph(application: Application) {
     val hostController: RuntimeHostController
@@ -85,6 +91,7 @@ internal class RuntimeProcessGraph(application: Application) {
         keepAliveSettings = KeepAliveSettings(settingsDirectory)
         visualDisplay = VisualDisplayTracker(application)
         visualEncoder = VisualImageEncoder(application)
+        McpHostBridge.installScreenReader(::readScreen)
         androidExecutionRegistry = AndroidExecutionRegistry { key, state, reason, generation, hasExecutor ->
             if (key == ANDROID_FRAMEWORK_KEY) {
                 state == RegisteredCapabilityState.Available.wireValue &&
@@ -153,6 +160,77 @@ internal class RuntimeProcessGraph(application: Application) {
      * App-local primitive, so the Shizuku session stays a primitive provider for the one
      * Command implementation instead of a registry entry with its own generation.
      */
+    private fun readScreen(screen: String): McpScreenReadReply {
+        if (screen != "main" && screen != "second") {
+            throw AndroidExecutionException("INVALID_ARGUMENT")
+        }
+        if (!hostController.start()) throw AndroidExecutionException("CAPABILITY_UNAVAILABLE")
+        val fence = hostController.currentFence()
+            ?: throw AndroidExecutionException("STALE_AUTHORITY")
+        val primitive: AndroidPrimitive
+        val payload: ByteArray
+        val executor: AndroidExecutionBridge
+        if (screen == "main") {
+            val display = visualDisplay.snapshot()
+            primitive = AndroidPrimitive.MediaProjectionCapture
+            payload = buildJsonObject {
+                put("display", display.geometryJson())
+                put("display_generation", display.generation)
+                put("memory_only", true)
+            }.toString().encodeToByteArray()
+            executor = androidExecutionRegistry.executor("visual.media_projection_session")
+                ?: throw AndroidExecutionException("CAPABILITY_UNAVAILABLE")
+        } else {
+            primitive = AndroidPrimitive.ShizukuSecondScreen
+            payload = buildJsonObject {
+                put("operation", "observe")
+                put("include_image", true)
+                put("max_nodes", 1)
+                put("settle", false)
+            }.toString().encodeToByteArray()
+            executor = shizukuPrimitives.get()
+                ?: throw AndroidExecutionException("CAPABILITY_UNAVAILABLE")
+        }
+        val request = AndroidExecutionRequest(
+            primitive = primitive,
+            payload = payload,
+            executionId = UUID.randomUUID().toString(),
+            runtimeEpoch = fence.runtimeEpoch,
+            hostGeneration = fence.hostGeneration,
+            runtimeInstanceId = fence.runtimeInstanceId,
+        )
+        val result = runBlocking { executor.execute(request) }
+        result.errorCode?.let { code ->
+            throw AndroidExecutionException(code, result.errorReason, result.errorOsError)
+        }
+        if (result.descriptors.isEmpty()) {
+            val open = runCatching {
+                Json.parseToJsonElement(result.payload.decodeToString()).jsonObject["open"]?.toString()
+            }.getOrNull()
+            throw AndroidExecutionException(
+                if (screen == "second" && open == "false") "CAPABILITY_UNAVAILABLE" else "IO_ERROR",
+            )
+        }
+        val descriptor = result.descriptors.singleOrNull()
+            ?.takeIf { it.role == "visual_encoded_image" }
+            ?: run {
+                result.descriptors.forEach { runCatching { it.descriptor.close() } }
+                throw AndroidExecutionException("IO_ERROR")
+            }
+        val metadata = runCatching {
+            Json.parseToJsonElement(result.payload.decodeToString()).jsonObject
+        }.getOrElse {
+            runCatching { descriptor.descriptor.close() }
+            throw AndroidExecutionException("IO_ERROR")
+        }
+        val enriched = buildJsonObject {
+            metadata.forEach { (key, value) -> put(key, value) }
+            put("screen", screen)
+            put("captured_at_epoch_ms", System.currentTimeMillis())
+        }.toString().encodeToByteArray()
+        return McpScreenReadReply(enriched, descriptor.descriptor)
+    }
+
     fun setShizukuPrimitiveBridge(bridge: AndroidExecutionBridge?) {
         shizukuPrimitives.set(bridge)
     }

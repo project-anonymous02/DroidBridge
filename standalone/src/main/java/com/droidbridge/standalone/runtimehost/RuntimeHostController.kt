@@ -431,6 +431,8 @@ internal class RuntimeHostController(
         runtimeInstanceId: String,
     ): Boolean = runtimeSession.get().validates(runtimeEpoch, hostGeneration, runtimeInstanceId)
 
+    fun currentFence(): RuntimeFence? = runtimeSession.get().activeFence
+
     /**
      * Delivers one exact-alarm or reconcile broadcast to the Runtime's Automation scheduler, which
      * rescans canonical due truth and re-arms its single alarm (S-LIFE-003/004).

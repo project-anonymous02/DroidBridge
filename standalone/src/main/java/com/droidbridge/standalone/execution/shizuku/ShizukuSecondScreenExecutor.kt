@@ -7,9 +7,8 @@ import com.droidbridge.secondscreen.SecondScreenPresenter
 import com.droidbridge.secondscreen.SecondScreenReply
 import com.droidbridge.standalone.execution.android.AndroidExecutionRequest
 import com.droidbridge.standalone.execution.android.AndroidExecutionResult
-import com.droidbridge.standalone.execution.android.EncodedVisualImage
+import com.droidbridge.standalone.execution.android.InMemoryImageTransport
 import java.io.DataInputStream
-import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,12 +17,14 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** Forwards second screen steps to the host in the Shizuku user service. */
-internal class ShizukuSecondScreenExecutor(private val context: Context, scope: CoroutineScope) {
+internal class ShizukuSecondScreenExecutor(context: Context, scope: CoroutineScope) {
     private val presenter =
         SecondScreenPresenter(context, scope, windowAllowed = { Settings.canDrawOverlays(context) })
 
@@ -32,10 +33,15 @@ internal class ShizukuSecondScreenExecutor(private val context: Context, scope: 
         val operation = runCatching { Json.parseToJsonElement(request.payload.decodeToString()).jsonObject }
             .getOrNull() ?: throw ShizukuExecutionException("INVALID_ARGUMENT")
         val reply = presenter.execute(Link(candidate), operation)
-        return AndroidExecutionResult(
-            reply.facts.toString().encodeToByteArray(),
-            reply.image?.let { transfer(reply.facts, it) }.orEmpty(),
-        )
+        val descriptors = reply.image?.let { transfer(reply.facts, it) }.orEmpty()
+        val facts = buildJsonObject {
+            reply.facts.forEach { (key, value) -> put(key, value) }
+            reply.image?.let {
+                put("mime", "image/jpeg")
+                put("size", it.size)
+            }
+        }
+        return AndroidExecutionResult(facts.toString().encodeToByteArray(), descriptors)
     }
 
     fun onSessionLost(session: Long) = presenter.onSessionLost(session)
@@ -78,20 +84,18 @@ internal class ShizukuSecondScreenExecutor(private val context: Context, scope: 
 
     private fun transfer(facts: JsonObject, image: ByteArray) =
         facts.getValue("display").jsonObject.let { display ->
-            val file = File.createTempFile("droidbridge-visual-", ".jpg", context.cacheDir)
-            try {
-                file.writeBytes(image)
-                EncodedVisualImage(
-                    file,
-                    "jpeg",
-                    "image/jpeg",
-                    requireNotNull(display["width"]?.jsonPrimitive?.intOrNull),
-                    requireNotNull(display["height"]?.jsonPrimitive?.intOrNull),
-                ).transfer().descriptors
-            } catch (error: Exception) {
-                file.delete()
-                throw error
+            val width = requireNotNull(display["width"]?.jsonPrimitive?.intOrNull)
+            val height = requireNotNull(display["height"]?.jsonPrimitive?.intOrNull)
+            if (width !in 1..16_384 || height !in 1..16_384) {
+                throw ShizukuExecutionException("RESOURCE_LIMIT")
             }
+            val lease = InMemoryImageTransport.create(image)
+            listOf(
+                com.droidbridge.standalone.execution.android.RoleDescriptor(
+                    "visual_encoded_image",
+                    lease.takeReadDescriptor(),
+                ),
+            )
         }
 
     private companion object {
