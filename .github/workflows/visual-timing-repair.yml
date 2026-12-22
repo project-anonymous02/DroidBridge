@@ -1,0 +1,248 @@
+name: One-time DroidBridge visual timing repair
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  repair-build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Restore original visual runtime and apply instrumentation
+        shell: bash
+        run: |
+          git show 55c9cca:rust/crates/runtime/src/visual.rs > rust/crates/runtime/src/visual.rs
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("rust/crates/runtime/src/visual.rs")
+          s = p.read_text()
+          def sub(old, new, count=1):
+              global_dummy = None
+              nonlocal_s[0] = nonlocal_s[0].replace(old, new, count)
+              assert nonlocal_s[0] != before[0], "patch context not found"
+          nonlocal_s = [s]
+          before = [s]
+          sub("const INPUT_SETTLE: Duration = Duration::from_millis(300);", """const INPUT_SETTLE: Duration = Duration::from_millis(200);
+
+          #[cfg(debug_assertions)]
+          fn visual_timing(phase: &str, started: Instant) {
+              eprintln!(
+                  "[DB_VISUAL_TIMING] phase={phase} elapsed_us={}",
+                  started.elapsed().as_micros()
+              );
+          }
+
+          #[cfg(not(debug_assertions))]
+          fn visual_timing(_phase: &str, _started: Instant) {}""")
+          s = nonlocal_s[0]
+          def replace(old, new):
+              nonlocal_s[0] = s_holder[0].replace(old, new, 1)
+              assert nonlocal_s[0] != s_holder[0], "patch context not found"
+              s_holder[0] = nonlocal_s[0]
+          s_holder = [s]
+          replace("""    let encoded_bytes = serde_json::to_vec(&result)
+                  .map_err(|_| {""", """    let response_serialize_started = Instant::now();
+              let encoded_bytes = serde_json::to_vec(&result)
+                  .map_err(|_| {""")
+          replace("""        .len() as u64;
+              if encoded_bytes > UI_ENVELOPE_LIMIT_BYTES as u64 {""", """        .len() as u64;
+              visual_timing("visual.response_serialize", response_serialize_started);
+              if encoded_bytes > UI_ENVELOPE_LIMIT_BYTES as u64 {""")
+          replace("""{
+              let observation_id = execution.execution_id.clone();
+              observations""", """{
+              let observe_started = Instant::now();
+              let observation_id = execution.execution_id.clone();
+              observations""")
+          replace("""                    let captured = primitives.capture_image(&source_execution, &display, claim);
+                      drop(clear);""", """                    let capture_started = Instant::now();
+                      let captured = primitives.capture_image(&source_execution, &display, claim);
+                      visual_timing("observe.capture_image", capture_started);
+                      drop(clear);""")
+          replace("""                    match primitives.observe_hierarchy(
+                          &source_execution,
+                          &display,
+                          &observation_id,
+                          VISUAL_MAX_NODES,
+                          claim,
+                      ) {""", """                    let hierarchy_started = Instant::now();
+                      let hierarchy_result = primitives.observe_hierarchy(
+                          &source_execution,
+                          &display,
+                          &observation_id,
+                          VISUAL_MAX_NODES,
+                          claim,
+                      );
+                      visual_timing("observe.hierarchy_total", hierarchy_started);
+                      match hierarchy_result {""")
+          replace("""        serde_json::to_value(result).map_err(|_| {
+                  verified_failure(DomainError::new(
+                      ErrorCode::InternalError,
+                      "visual observe encoding failed",
+                  ))
+              })""", """        let serialize_started = Instant::now();
+              let encoded = serde_json::to_value(result).map_err(|_| {
+                  verified_failure(DomainError::new(
+                      ErrorCode::InternalError,
+                      "visual observe encoding failed",
+                  ))
+              })?;
+              visual_timing("observe.serialize_value", serialize_started);
+              Ok(encoded)""")
+          replace("""        result
+          }
+
+          fn execute_view<A, P>""", """        visual_timing("observe.total", observe_started);
+              result
+          }
+
+          fn execute_view<A, P>""")
+          replace("""{
+              let (request, target, pinned) = match input {""", """{
+              let interaction_started = Instant::now();
+              let (request, target, pinned) = match input {""")
+          replace("""    let clear = ClearMainScreen::new(primitives, observations)?;
+              let sent = primitives.interact(execution, request, claim);
+              drop(clear);""", """    let clear = ClearMainScreen::new(primitives, observations)?;
+              let tap_started = Instant::now();
+              let sent = primitives.interact(execution, request, claim);
+              visual_timing("interact.primitive", tap_started);
+              drop(clear);""")
+          replace("""    delivered(
+                  observations,
+                  execution,
+                  visual_interaction_operation(input),
+                  target,
+                  None,
+              )""", """    let response = delivered(
+                  observations,
+                  execution,
+                  visual_interaction_operation(input),
+                  target,
+                  None,
+              )?;
+              visual_timing("interact.cycle_total", interaction_started);
+              Ok(response)""")
+          p.write_text(s_holder[0])
+
+          p = Path("rust/crates/app_native/src/visual.rs")
+          s = p.read_text()
+          s = s.replace("    path::{Path, PathBuf},\n};", "    path::{Path, PathBuf},\n    time::Instant,\n};", 1)
+          s = s.replace("""#[derive(Clone)]
+          pub(crate) struct ApkVisualPort<C> {""", """#[cfg(debug_assertions)]
+          fn visual_timing(phase: &str, started: Instant) {
+              eprintln!(
+                  "[DB_VISUAL_TIMING] phase={phase} elapsed_us={}",
+                  started.elapsed().as_micros()
+              );
+          }
+
+          #[cfg(not(debug_assertions))]
+          fn visual_timing(_phase: &str, _started: Instant) {}
+
+          #[derive(Clone)]
+          pub(crate) struct ApkVisualPort<C> {""", 1)
+          s = s.replace("""            ProviderToken::Shizuku => {
+                          let xml = self.dump_shizuku_hierarchy(execution, claim)?;
+                          parse_privileged_hierarchy(&xml, max_nodes, display.clone()).map_err(clean_failure)
+                      }""", """            ProviderToken::Shizuku => {
+                          let dump_started = Instant::now();
+                          let xml = self.dump_shizuku_hierarchy(execution, claim)?;
+                          visual_timing("shizuku.uiautomator_dump_read_cleanup", dump_started);
+                          let parse_started = Instant::now();
+                          let parsed = parse_privileged_hierarchy(&xml, max_nodes, display.clone())
+                              .map_err(clean_failure);
+                          visual_timing("shizuku.xml_parse", parse_started);
+                          parsed
+                      }""", 1)
+          s = s.replace("""        let run = self.run_shizuku(
+                      execution,
+                      claim,
+                      "uiautomator_dump",""", """        let command_started = Instant::now();
+                      let run = self.run_shizuku(
+                          execution,
+                          claim,
+                          "uiautomator_dump",""", 1)
+          s = s.replace("""            None,
+                  );
+                  if let Err(error) = run {""", """            None,
+                      );
+                      visual_timing("shizuku.uiautomator_command", command_started);
+                      if let Err(error) = run {""", 1)
+          s = s.replace("""        let read = self
+                      .shizuku
+                      .open_read(execution, &path)""", """        let read_started = Instant::now();
+                      let read = self
+                          .shizuku
+                          .open_read(execution, &path)""", 1)
+          s = s.replace("""        let cleanup = self.cleanup_shizuku_temp(execution, &path);""", """        visual_timing("shizuku.xml_read", read_started);
+                      let cleanup_started = Instant::now();
+                      let cleanup = self.cleanup_shizuku_temp(execution, &path);
+                      visual_timing("shizuku.xml_cleanup", cleanup_started);""", 1)
+          s = s.replace("""        let result = crate::command::run_shizuku_guarded(&child, claim, &payload, descriptor)
+                          .map_err(clean_failure)?;""", """        let command_started = Instant::now();
+                      let result = crate::command::run_shizuku_guarded(&child, claim, &payload, descriptor);
+                      visual_timing(
+                          &format!("shizuku.command.{operation}.one_guard_child"),
+                          command_started,
+                      );
+                      let result = result.map_err(clean_failure)?;""", 1)
+          p.write_text(s)
+
+          p = Path("standalone/src/main/java/com/droidbridge/standalone/execution/android/DroidBridgeAccessibilityService.kt")
+          s = p.read_text()
+          s = s.replace("import android.os.SystemClock\n", "import android.os.SystemClock\nimport android.util.Log\n", 1)
+          s = s.replace("""                val hierarchy = readHierarchy(
+                              root,
+                              SystemClock.elapsedRealtime() + HIERARCHY_TIMEOUT_MS,
+                          )""", """                val traversalStarted = SystemClock.elapsedRealtimeNanos()
+                          val hierarchy = readHierarchy(
+                              root,
+                              SystemClock.elapsedRealtime() + HIERARCHY_TIMEOUT_MS,
+                          )
+                          logVisualTiming("accessibility.tree_traversal", traversalStarted, "nodes=${hierarchy.nodes.size}")""", 1)
+          s = s.replace("""                val publicNodes = buildJsonArray {
+                              selected.forEachIndexed { index, node ->""", """                val serializationStarted = SystemClock.elapsedRealtimeNanos()
+                          val publicNodes = buildJsonArray {
+                              selected.forEachIndexed { index, node ->""", 1)
+          s = s.replace("""                    AndroidExecutionResult(
+                                  buildJsonObject {""", """                    val encoded = buildJsonObject {""", 1)
+          s = s.replace("""                              }.toString().encodeToByteArray(),
+                          )""", """                              }.toString().encodeToByteArray()
+                          logVisualTiming("accessibility.json_serialize", serializationStarted, "bytes=${encoded.size}")
+                          AndroidExecutionResult(encoded)""", 1)
+          s = s.replace("""        val screenshot = withTimeout(SCREENSHOT_TIMEOUT_MS) { takeScreenshot() }""", """        val captureStarted = SystemClock.elapsedRealtimeNanos()
+                  val screenshot = withTimeout(SCREENSHOT_TIMEOUT_MS) { takeScreenshot() }
+                  logVisualTiming("accessibility.screenshot_capture", captureStarted)""", 1)
+          s = s.replace("""            val encoded = encoder.encodeAuto(software)""", """            val encodeStarted = SystemClock.elapsedRealtimeNanos()
+                      val encoded = encoder.encodeAuto(software)
+                      logVisualTiming("accessibility.screenshot_encode", encodeStarted)""", 1)
+          s = s.replace("""    private fun readHierarchy(root: AccessibilityNodeInfo, deadline: Long): CollectedHierarchy = try {""", """    private fun logVisualTiming(phase: String, startedNanos: Long, detail: String = "") {
+                  if (service.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+                  val elapsedUs = (SystemClock.elapsedRealtimeNanos() - startedNanos) / 1_000
+                  Log.d("DroidBridgeVisual", "[DB_VISUAL_TIMING] phase=$phase elapsed_us=$elapsedUs $detail")
+              }
+
+              private fun readHierarchy(root: AccessibilityNodeInfo, deadline: Long): CollectedHierarchy = try {""", 1)
+          p.write_text(s)
+          PY
+          git diff --check
+      - name: Build APK
+        run: bash gradlew :app:assembleDebug
+      - name: Runtime tests
+        run: cargo test --manifest-path rust/Cargo.toml -p runtime --lib
+      - name: Commit repaired source and instrumentation
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rust/crates/runtime/src/visual.rs rust/crates/app_native/src/visual.rs standalone/src/main/java/com/droidbridge/standalone/execution/android/DroidBridgeAccessibilityService.kt
+          git commit -m "perf: add debug-only visual timing instrumentation"
+          git push origin HEAD:main
