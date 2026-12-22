@@ -1234,8 +1234,10 @@ pub struct VisualLeaseResult {
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualObserveInput {
-    /// Request a screenshot. In MCP, an available screenshot is returned as an image content block.
-    #[serde(default = "yes")]
+    /// Request a screenshot. Off by default because hierarchy is sufficient for most control tasks;
+    /// set true when visual appearance or image-only content is needed. In MCP, an available
+    /// screenshot is returned as an image content block.
+    #[serde(default)]
     pub include_image: bool,
     /// Request UI nodes for node_ref-based interactions. Set false for screenshot-only control.
     #[serde(default = "yes")]

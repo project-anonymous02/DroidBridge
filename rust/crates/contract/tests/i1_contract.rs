@@ -22,6 +22,38 @@ fn repository_root() -> &'static Path {
 }
 
 #[test]
+fn visual_observe_defaults_avoid_screenshot_but_keep_interaction_nodes() {
+    let call: VisualCall = serde_json::from_value(json!({
+        "action": "observe",
+        "input": {}
+    }))
+    .expect("observe input with omitted optional flags is valid");
+
+    let VisualCall::Observe(input) = call else {
+        panic!("expected observe call");
+    };
+    assert!(
+        !input.include_image,
+        "screenshots must be opt-in by default"
+    );
+    assert!(
+        input.include_nodes,
+        "node references remain available by default"
+    );
+    assert_eq!(input.max_nodes, 500);
+
+    let explicit_image: VisualCall = serde_json::from_value(json!({
+        "action": "observe",
+        "input": {"include_image": true}
+    }))
+    .expect("explicit screenshot request is valid");
+    let VisualCall::Observe(explicit_image) = explicit_image else {
+        panic!("expected observe call");
+    };
+    assert!(explicit_image.include_image);
+}
+
+#[test]
 fn i1_g01_request_and_response_envelopes_are_exclusive_and_versioned() {
     let parsed: PublicRequest = serde_json::from_value(request(json!({
         "tool": "context",

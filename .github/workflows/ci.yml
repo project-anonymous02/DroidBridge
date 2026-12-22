@@ -43,7 +43,7 @@ jobs:
           java-version: "21"
       - uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-37 build-tools;36.0.0
+          packages: platform-tools platforms;android-37.0 build-tools;36.0.0
       - uses: gradle/actions/setup-gradle@v4
       - name: Build debug APK
         run: bash gradlew :standalone:assembleDebug
@@ -57,5 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      - name: Test runtime crate
-        run: cargo test --manifest-path rust/Cargo.toml -p runtime --lib
+      - name: Test contract and runtime crates
+        run: |
+          cargo test --manifest-path rust/Cargo.toml -p contract --test i1_contract
+          cargo test --manifest-path rust/Cargo.toml -p runtime --lib
