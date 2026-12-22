@@ -9,6 +9,8 @@ on:
       - "ui-common/**"
       - "root-frontend/**"
       - "gradle/**"
+      - "**/gradle.lockfile"
+      - "buildscript-gradle.lockfile"
       - "*.gradle.kts"
       - "gradle.properties"
       - ".github/workflows/ci.yml"
@@ -19,6 +21,8 @@ on:
       - "ui-common/**"
       - "root-frontend/**"
       - "gradle/**"
+      - "**/gradle.lockfile"
+      - "buildscript-gradle.lockfile"
       - "*.gradle.kts"
       - "gradle.properties"
       - ".github/workflows/ci.yml"
@@ -61,8 +65,21 @@ jobs:
               content = content.replace(component, component + "\n" + artifact, 1)
               path.write_text(content)
           PY
+      - name: Refresh Kotlin dependency locks
+        run: |
+          bash gradlew --update-locks 'org.jetbrains.kotlin:*' --write-locks :standalone:dependencies :ui-common:dependencies
       - name: Build debug APK
-        run: bash gradlew :standalone:assembleDebug
+        run: bash gradlew --no-configuration-cache :standalone:assembleDebug
+      - name: Upload regenerated Gradle lockfiles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regenerated-gradle-lockfiles
+          path: |
+            buildscript-gradle.lockfile
+            standalone/gradle.lockfile
+            ui-common/gradle.lockfile
+          if-no-files-found: warn
 
   rust-runtime:
     name: Rust runtime tests
