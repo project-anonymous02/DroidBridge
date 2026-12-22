@@ -17,13 +17,13 @@ use contract::{
     VisualLabelOperation, VisualLabelStep, VisualLeaseInput, VisualLeaseResult, VisualNode,
     VisualObserveInput, VisualObserveResult, VisualScreen, VisualSequenceInput,
     VisualSequenceResult, VisualSequenceStep, VisualSequenceStop, VisualSource, VisualViewInput,
-    VisualViewResult,
+    VisualViewResult, VisualEventsInput, VisualEventsResult, VisualEventFact,
 };
 use domain::{DomainError, ExecutorRequest, VisualRoute};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -35,6 +35,7 @@ pub use second_screen::{
 };
 
 pub const VISUAL_OBSERVATION_LIMIT: usize = 32;
+const VISUAL_EVENT_LIMIT: usize = 128;
 const HAND_OVER_MESSAGE_CHARS: usize = 120;
 const INTERACT_OBSERVE_NODES: u32 = 500;
 /// How long after delivered input an observation waits before it starts. The screen answers a tap
@@ -596,6 +597,8 @@ struct VisualObservationRecord {
     image_ref: Option<String>,
     pins: usize,
     second_screen: bool,
+    scope_key: String,
+    version: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -649,6 +652,10 @@ struct VisualObservationCache {
     /// How long calls have waited for the user since they were given the app.
     waited_for_user: Duration,
     records: BTreeMap<String, VisualObservationRecord>,
+    scope_versions: BTreeMap<String, u64>,
+    stream_id: Option<String>,
+    event_sequence: u64,
+    events: VecDeque<VisualEventFact>,
     node_owners: BTreeMap<String, String>,
     image_owners: BTreeMap<String, String>,
     last_input_at: Option<Instant>,
@@ -810,6 +817,8 @@ impl VisualObservationCache {
                 image_ref: None,
                 pins: 1,
                 second_screen: false,
+                scope_key: String::new(),
+                version: 0,
             },
         );
         Ok(())
@@ -832,6 +841,153 @@ impl VisualObservationCache {
             self.image_owners.insert(image_ref.clone(), key.clone());
         }
         self.records.insert(key, record);
+    }
+
+    fn complete_versioned(
+        &mut self,
+        mut record: VisualObservationRecord,
+        stream_id: &str,
+        occurred_at: &str,
+    ) -> Result<(u64, u64), DomainError> {
+        if self.stream_id.as_deref().is_some_and(|current| current != stream_id) {
+            return Err(DomainError::new(
+                ErrorCode::StaleAuthority,
+                "visual observation stream belongs to another Runtime instance",
+            ));
+        }
+        self.stream_id.get_or_insert_with(|| stream_id.to_owned());
+        let display = record.display.as_ref().ok_or_else(|| {
+            DomainError::new(ErrorCode::InternalError, "visual observation has no display scope")
+        })?;
+        let scope_key = format!(
+            "{}:{}",
+            if record.second_screen { "second" } else { "main" },
+            display.display_generation,
+        );
+        let previous = self.scope_versions.get(&scope_key).copied().unwrap_or(0);
+        let version = previous.checked_add(1).ok_or_else(|| {
+            DomainError::new(ErrorCode::ResourceLimit, "visual observation version exhausted")
+        })?;
+        let sequence = self.event_sequence.checked_add(1).ok_or_else(|| {
+            DomainError::new(ErrorCode::ResourceLimit, "visual event sequence exhausted")
+        })?;
+        let event_id = new_uuid()?;
+        let observation_id = record.observation_id.clone();
+        let display_generation = display.display_generation;
+        record.scope_key = scope_key.clone();
+        record.version = version;
+        self.scope_versions.insert(scope_key.clone(), version);
+        self.complete(record);
+        self.event_sequence = sequence;
+        self.events.push_back(VisualEventFact {
+            event_id: event_id.as_str().to_owned(),
+            stream_id: stream_id.to_owned(),
+            sequence,
+            occurred_at: occurred_at.to_owned(),
+            event_type: if previous == 0 { "observation.created" } else { "observation.updated" }.to_owned(),
+            scope: scope_key,
+            display_generation,
+            observation_id: Some(observation_id.clone()),
+            observation_version: Some(version),
+            correlation_id: Some(observation_id.as_str().to_owned()),
+        });
+        while self.events.len() > VISUAL_EVENT_LIMIT {
+            self.events.pop_front();
+        }
+        Ok((version, sequence))
+    }
+
+    fn append_record_event(
+        &mut self,
+        event_type: &str,
+        record: &VisualObservationRecord,
+        version: u64,
+        stream_id: &str,
+        occurred_at: &str,
+        correlation_id: &str,
+    ) -> Result<u64, DomainError> {
+        if self.stream_id.as_deref() != Some(stream_id) {
+            return Err(DomainError::new(ErrorCode::StaleAuthority, "visual event stream is stale"));
+        }
+        let sequence = self.event_sequence.checked_add(1).ok_or_else(|| {
+            DomainError::new(ErrorCode::ResourceLimit, "visual event sequence exhausted")
+        })?;
+        let display_generation = record.display.as_ref().map_or(0, |display| display.display_generation);
+        let event_id = new_uuid()?;
+        self.event_sequence = sequence;
+        self.events.push_back(VisualEventFact {
+            event_id: event_id.as_str().to_owned(),
+            stream_id: stream_id.to_owned(),
+            sequence,
+            occurred_at: occurred_at.to_owned(),
+            event_type: event_type.to_owned(),
+            scope: record.scope_key.clone(),
+            display_generation,
+            observation_id: Some(record.observation_id.clone()),
+            observation_version: Some(version),
+            correlation_id: Some(correlation_id.to_owned()),
+        });
+        while self.events.len() > VISUAL_EVENT_LIMIT {
+            self.events.pop_front();
+        }
+        Ok(sequence)
+    }
+
+    fn invalidate_record(
+        &mut self,
+        record: &VisualObservationRecord,
+        stream_id: &str,
+        occurred_at: &str,
+        correlation_id: &str,
+    ) -> Result<u64, DomainError> {
+        let current = self.scope_versions.get(&record.scope_key).copied().unwrap_or(record.version);
+        let next = current.checked_add(1).ok_or_else(|| {
+            DomainError::new(ErrorCode::ResourceLimit, "visual observation version exhausted")
+        })?;
+        self.scope_versions.insert(record.scope_key.clone(), next);
+        self.append_record_event("observation.invalidated", record, next, stream_id, occurred_at, correlation_id)
+    }
+
+    fn events_page(
+        &mut self,
+        input: &VisualEventsInput,
+        current_stream_id: &str,
+    ) -> Result<VisualEventsResult, DomainError> {
+        if self.stream_id.as_deref().is_some_and(|id| id != current_stream_id) {
+            return Ok(VisualEventsResult {
+                stream_id: current_stream_id.to_owned(),
+                latest_sequence: 0,
+                oldest_sequence: 1,
+                gap: true,
+                snapshot_required: true,
+                events: Vec::new(),
+            });
+        }
+        self.stream_id.get_or_insert_with(|| current_stream_id.to_owned());
+        let latest = self.event_sequence;
+        let oldest = self.events.front().map_or(latest.saturating_add(1), |event| event.sequence);
+        let wrong_stream = input.stream_id.as_ref().is_some_and(|id| id != current_stream_id);
+        let cursor_ahead = input.after_sequence > latest;
+        let cursor_expired = input.after_sequence.saturating_add(1) < oldest;
+        let gap = wrong_stream || cursor_ahead || cursor_expired;
+        let events = if wrong_stream || cursor_ahead {
+            Vec::new()
+        } else {
+            self.events
+                .iter()
+                .filter(|event| event.sequence > input.after_sequence)
+                .take(input.limit as usize)
+                .cloned()
+                .collect()
+        };
+        Ok(VisualEventsResult {
+            stream_id: current_stream_id.to_owned(),
+            latest_sequence: latest,
+            oldest_sequence: oldest,
+            gap,
+            snapshot_required: gap,
+            events,
+        })
     }
 
     fn fail_reservation(&mut self, observation_id: &UuidV4) {
@@ -869,6 +1025,11 @@ impl VisualObservationCache {
             now_ms.saturating_sub(record.created_at_ms) >= VISUAL_OBSERVATION_TTL_MS
         });
         if expired {
+            self.remove(key);
+            return Err(stale_reference());
+        }
+        let current = self.records.get(key).ok_or_else(stale_reference)?;
+        if self.scope_versions.get(&current.scope_key).is_some_and(|version| *version != current.version) {
             self.remove(key);
             return Err(stale_reference());
         }
@@ -988,6 +1149,16 @@ where
             .await?
         }
         VisualCall::SecondScreen(_) => return Err(verified_failure(stale_reference())),
+        VisualCall::Events(input) => {
+            let page = observations
+                .lock()
+                .map_err(|_| internal_visual_lock())?
+                .events_page(input, execution.executor.fence.runtime_instance_id.as_str())
+                .map_err(verified_failure)?;
+            serde_json::to_value(page).map_err(|_| {
+                verified_failure(DomainError::new(ErrorCode::InternalError, "visual events encoding failed"))
+            })?
+        }
         VisualCall::Observe(input) => execute_observe(
             &artifacts,
             &primitives,
@@ -1159,10 +1330,15 @@ where
             image_ref: None,
             pins: 0,
             second_screen: false,
+            scope_key: String::new(),
+            version: 0,
         };
         let mut result = VisualObserveResult {
             observation_id: observation_id.clone(),
             observed_at: envelope.admitted_at.clone(),
+            observation_version: 0,
+            stream_id: execution.executor.fence.runtime_instance_id.as_str().to_owned(),
+            stream_sequence: 0,
             screen: VisualScreen::Main,
             notice: None,
             display: display.display.clone(),
@@ -1335,7 +1511,15 @@ where
         {
             result.notice = Some(second_screen::MISSING.to_owned());
         }
-        cache.complete(record);
+        let (version, sequence) = cache
+            .complete_versioned(
+                record,
+                execution.executor.fence.runtime_instance_id.as_str(),
+                &envelope.admitted_at,
+            )
+            .map_err(verified_failure)?;
+        result.observation_version = version;
+        result.stream_sequence = sequence;
         drop(cache);
         let serialize_started = Instant::now();
         let encoded = serde_json::to_value(result).map_err(|_| {
@@ -2011,15 +2195,61 @@ where
             None,
         ),
     };
+    let event_record = pinned.clone();
+    if let Some(record) = event_record.as_ref() {
+        if let Ok(mut cache) = observations.lock() {
+            let _ = cache.append_record_event(
+                "interaction.started",
+                record,
+                record.version,
+                execution.executor.fence.runtime_instance_id.as_str(),
+                &envelope.admitted_at,
+                execution.execution_id.as_str(),
+            );
+        }
+    }
     let clear = ClearMainScreen::new(primitives, observations)?;
     let tap_started = Instant::now();
     let sent = primitives.interact(execution, request, claim);
     visual_timing("interact.primitive", tap_started);
     drop(clear);
-    if let Some(record) = pinned {
-        unpin_record(observations, &record)?;
+    if let Some(record) = pinned.as_ref() {
+        unpin_record(observations, record)?;
     }
-    sent?;
+    if let Err(failure) = sent {
+        if let Some(record) = event_record.as_ref() {
+            if let Ok(mut cache) = observations.lock() {
+                let _ = cache.append_record_event(
+                    "interaction.failed",
+                    record,
+                    record.version,
+                    execution.executor.fence.runtime_instance_id.as_str(),
+                    &envelope.admitted_at,
+                    execution.execution_id.as_str(),
+                );
+            }
+        }
+        return Err(failure);
+    }
+    if let Some(record) = event_record.as_ref() {
+        if let Ok(mut cache) = observations.lock() {
+            let stream_id = execution.executor.fence.runtime_instance_id.as_str();
+            let _ = cache.append_record_event(
+                "interaction.completed",
+                record,
+                record.version,
+                stream_id,
+                &envelope.admitted_at,
+                execution.execution_id.as_str(),
+            );
+            let _ = cache.invalidate_record(
+                record,
+                stream_id,
+                &envelope.admitted_at,
+                execution.execution_id.as_str(),
+            );
+        }
+    }
     let response = delivered(
         observations,
         execution,
@@ -2396,7 +2626,7 @@ fn visual_executor_request(call: &VisualCall, second_screen: bool) -> VisualRout
     }
     match call {
         VisualCall::SecondScreen(_) => VisualRoute::SecondScreen,
-        VisualCall::Observe(_) | VisualCall::Lease(_) => VisualRoute::Display,
+        VisualCall::Observe(_) | VisualCall::Lease(_) | VisualCall::Events(_) => VisualRoute::Display,
         VisualCall::View(_) => VisualRoute::Transform,
         VisualCall::Interact(input) => interaction_route(input, false),
         VisualCall::Sequence(input) => input
@@ -2469,6 +2699,7 @@ fn visual_action(call: &VisualCall) -> &'static str {
         VisualCall::Interact(_) => "interact",
         VisualCall::Sequence(_) => "sequence",
         VisualCall::Lease(_) => "lease",
+        VisualCall::Events(_) => "events",
         VisualCall::SecondScreen(_) => "second_screen",
     }
 }
@@ -2533,6 +2764,9 @@ fn validate_visual_input(call: &VisualCall) -> Result<(), DomainError> {
             VisualSequenceStep::Interact(input) => validate_interaction(input),
             VisualSequenceStep::Label(_) => Ok(()),
         }),
+        VisualCall::Events(input) if !(1..=100).contains(&input.limit) || input.stream_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 64) => {
+            Err(DomainError::invalid("visual events cursor or limit is out of bounds"))
+        }
         VisualCall::SecondScreen(contract::VisualSecondScreenInput::HandOver {
             message: Some(message),
             ..
@@ -3112,4 +3346,77 @@ fn invalid_xml_attribute() -> DomainError {
         ErrorCode::IoError,
         "privileged hierarchy attribute is invalid",
     )
+}
+
+
+#[cfg(test)]
+mod observation_sync_tests {
+    use super::*;
+
+    fn record(second_screen: bool) -> VisualObservationRecord {
+        VisualObservationRecord {
+            observation_id: new_uuid().expect("test observation id"),
+            created_at_ms: 1,
+            display: Some(VisualDisplaySnapshot {
+                display: DisplayGeometry {
+                    width: 1080,
+                    height: 2400,
+                    rotation: 0,
+                    density_dpi: Some(420),
+                },
+                display_generation: 7,
+            }),
+            hierarchy_executor: None,
+            proof: None,
+            observed: None,
+            foreground_package: None,
+            node_refs: BTreeSet::new(),
+            image_ref: None,
+            pins: 0,
+            second_screen,
+            scope_key: String::new(),
+            version: 0,
+        }
+    }
+
+    #[test]
+    fn versions_and_event_sequences_are_monotonic_per_scope() {
+        let mut cache = VisualObservationCache::default();
+        let first = record(false);
+        let first_id = first.observation_id.clone();
+        let (version_one, sequence_one) = cache.complete_versioned(first, "runtime-a", "t1").unwrap();
+        let second = record(false);
+        let (version_two, sequence_two) = cache.complete_versioned(second, "runtime-a", "t2").unwrap();
+        let other_screen = record(true);
+        let (second_screen_version, second_screen_sequence) = cache.complete_versioned(other_screen, "runtime-a", "t3").unwrap();
+        assert_eq!((version_one, sequence_one), (1, 1));
+        assert_eq!((version_two, sequence_two), (2, 2));
+        assert_eq!((second_screen_version, second_screen_sequence), (1, 3));
+    }
+
+    #[test]
+    fn a_newer_observation_rejects_the_older_version() {
+        let mut cache = VisualObservationCache::default();
+        let first = record(false);
+        let first_id = first.observation_id.clone();
+        cache.complete_versioned(first, "runtime-a", "t1").unwrap();
+        cache.complete_versioned(record(false), "runtime-a", "t2").unwrap();
+        assert!(cache.pin_observation(&first_id, 2).is_err());
+    }
+
+    #[test]
+    fn expired_event_cursor_requires_a_snapshot() {
+        let mut cache = VisualObservationCache::default();
+        for index in 0..(VISUAL_EVENT_LIMIT + 2) {
+            cache.complete_versioned(record(false), "runtime-a", &format!("t{index}")).unwrap();
+        }
+        let page = cache.events_page(
+            &VisualEventsInput { stream_id: Some("runtime-a".to_owned()), after_sequence: 0, limit: 100 },
+            "runtime-a",
+        ).unwrap();
+        assert!(page.gap);
+        assert!(page.snapshot_required);
+        assert_eq!(page.oldest_sequence, 3);
+        assert_eq!(page.events.len(), 100);
+    }
 }

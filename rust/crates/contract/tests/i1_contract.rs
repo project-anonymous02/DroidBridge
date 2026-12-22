@@ -54,6 +54,32 @@ fn visual_observe_defaults_avoid_screenshot_but_keep_interaction_nodes() {
 }
 
 #[test]
+fn visual_events_accepts_a_resumable_bounded_cursor() {
+    let call: VisualCall = serde_json::from_value(json!({
+        "operation": "events",
+        "stream_id": "runtime-session-1",
+        "after_sequence": 12,
+        "limit": 25
+    }))
+    .expect("visual events cursor is valid");
+    let VisualCall::Events(input) = call else {
+        panic!("expected visual events call");
+    };
+    assert_eq!(input.stream_id.as_deref(), Some("runtime-session-1"));
+    assert_eq!(input.after_sequence, 12);
+    assert_eq!(input.limit, 25);
+
+    let defaults: VisualCall = serde_json::from_value(json!({ "operation": "events" }))
+        .expect("event cursor defaults are valid");
+    let VisualCall::Events(defaults) = defaults else {
+        panic!("expected visual events call");
+    };
+    assert_eq!(defaults.after_sequence, 0);
+    assert_eq!(defaults.limit, 50);
+    assert!(defaults.stream_id.is_none());
+}
+
+#[test]
 fn i1_g01_request_and_response_envelopes_are_exclusive_and_versioned() {
     let parsed: PublicRequest = serde_json::from_value(request(json!({
         "tool": "context",

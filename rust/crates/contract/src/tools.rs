@@ -1130,6 +1130,8 @@ string_enum!(InteractionTarget{Node=>"node",Coordinate=>"coordinate",Focused=>"f
 pub enum VisualCall {
     #[serde(rename = "observe")]
     Observe(VisualObserveInput),
+    #[serde(rename = "events")]
+    Events(VisualEventsInput),
     #[serde(rename = "view")]
     View(VisualViewInput),
     #[serde(rename = "interact")]
@@ -1231,6 +1233,21 @@ pub struct VisualLeaseResult {
     /// Time left before the lease lapses; 0 once it is released.
     pub expires_in_ms: u64,
 }
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualEventsInput {
+    /// Runtime stream identity returned by a previous observation or event page. Omit only for a fresh cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_id: Option<String>,
+    /// Return events strictly after this sequence number.
+    #[serde(default)]
+    pub after_sequence: u64,
+    /// Maximum events returned in one page.
+    #[serde(default = "d50")]
+    #[schemars(range(min = 1, max = 100))]
+    pub limit: u32,
+}
+
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualObserveInput {

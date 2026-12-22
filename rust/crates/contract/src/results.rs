@@ -440,6 +440,15 @@ pub struct VisualInteractFact {
 pub struct VisualObserveResult {
     pub observation_id: UuidV4,
     pub observed_at: String,
+    /// Monotonic within the same runtime session, screen and display generation.
+    #[serde(default)]
+    pub observation_version: u64,
+    /// Runtime-instance identity for event resume; changes after Runtime restart.
+    #[serde(default)]
+    pub stream_id: String,
+    /// Sequence of the observation-created/updated event.
+    #[serde(default)]
+    pub stream_sequence: u64,
     /// The screen this shows and its references act on.
     pub screen: crate::VisualScreen,
     /// Something to tell the user about the screen in use.
@@ -461,6 +470,36 @@ pub struct VisualObserveResult {
     pub nodes_unavailable_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nodes_truncated: Option<bool>,
+}
+
+/// Metadata-only event. It deliberately carries no frame bytes, UI text or node payload.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualEventFact {
+    pub event_id: String,
+    pub stream_id: String,
+    pub sequence: u64,
+    pub occurred_at: String,
+    pub event_type: String,
+    pub scope: String,
+    pub display_generation: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_id: Option<UuidV4>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualEventsResult {
+    pub stream_id: String,
+    pub latest_sequence: u64,
+    pub oldest_sequence: u64,
+    pub gap: bool,
+    pub snapshot_required: bool,
+    pub events: Vec<VisualEventFact>,
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]

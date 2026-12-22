@@ -346,7 +346,7 @@ pub(super) fn addressed_by(
             Some(screen) => screen == VisualScreen::Second,
             None => offered && !cache.second_screen_unsupported,
         },
-        VisualCall::View(_) | VisualCall::Lease(_) => false,
+        VisualCall::View(_) | VisualCall::Lease(_) | VisualCall::Events(_) => false,
         VisualCall::Interact(input) => interaction(input),
         VisualCall::Sequence(input) => {
             // Labels alone name no screen, so they mean the one an observation would show.
@@ -453,7 +453,7 @@ pub(super) async fn execute_second_screen<A: ArtifactPort, P: VisualPrimitivePor
         VisualCall::Interact(input) => {
             interact(primitives, observations, execution, claim, envelope, input)
         }
-        VisualCall::View(_) | VisualCall::Lease(_) | VisualCall::Sequence(_) => {
+        VisualCall::View(_) | VisualCall::Lease(_) | VisualCall::Sequence(_) | VisualCall::Events(_) => {
             Err(verified_failure(stale_reference()))
         }
     };
@@ -676,10 +676,15 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
         image_ref: None,
         pins: 0,
         second_screen: true,
+        scope_key: String::new(),
+        version: 0,
     };
     let mut result = VisualObserveResult {
         observation_id: observation_id.clone(),
         observed_at: envelope.admitted_at.clone(),
+        observation_version: 0,
+        stream_id: execution.executor.fence.runtime_instance_id.as_str().to_owned(),
+        stream_sequence: 0,
         screen: VisualScreen::Second,
         notice: None,
         display: display.display.clone(),
@@ -727,7 +732,15 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
     cache
         .reserve(observation_id, envelope.admitted_at_ms)
         .map_err(verified_failure)?;
-    cache.complete(record);
+    let (version, sequence) = cache
+        .complete_versioned(
+            record,
+            execution.executor.fence.runtime_instance_id.as_str(),
+            &envelope.admitted_at,
+        )
+        .map_err(verified_failure)?;
+    result.observation_version = version;
+    result.stream_sequence = sequence;
     drop(cache);
     encode(&result)
 }
