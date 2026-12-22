@@ -20,7 +20,19 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    time::Instant,
 };
+
+#[cfg(debug_assertions)]
+fn visual_timing(phase: &str, started: Instant) {
+    eprintln!(
+        "[DB_VISUAL_TIMING] phase={phase} elapsed_us={}",
+        started.elapsed().as_micros()
+    );
+}
+
+#[cfg(not(debug_assertions))]
+fn visual_timing(_phase: &str, _started: Instant) {}
 
 #[derive(Clone)]
 pub(crate) struct ApkVisualPort<C> {
@@ -114,8 +126,14 @@ where
         claim.checkpoint().map_err(clean_failure)?;
         match execution.executor.provider {
             ProviderToken::Shizuku => {
+                let dump_started = Instant::now();
                 let xml = self.dump_shizuku_hierarchy(execution, claim)?;
-                parse_privileged_hierarchy(&xml, max_nodes, display.clone()).map_err(clean_failure)
+                visual_timing("shizuku.uiautomator_dump_read_cleanup", dump_started);
+                let parse_started = Instant::now();
+                let parsed = parse_privileged_hierarchy(&xml, max_nodes, display.clone())
+                    .map_err(clean_failure);
+                visual_timing("shizuku.xml_parse", parse_started);
+                parsed
             }
             ProviderToken::Accessibility => {
                 let result = dispatch_no_descriptors(
@@ -405,6 +423,7 @@ where
             "/data/local/tmp/droidbridge-ui-{}.xml",
             execution.execution_id.as_str()
         ));
+        let command_started = Instant::now();
         let run = self.run_shizuku(
             execution,
             claim,
@@ -412,6 +431,7 @@ where
             &serde_json::json!({"request_temp_path":path}),
             None,
         );
+        visual_timing("shizuku.uiautomator_command", command_started);
         if let Err(error) = run {
             return match self.cleanup_shizuku_temp(execution, &path) {
                 Ok(()) => Err(error),
@@ -424,12 +444,16 @@ where
                 }),
             };
         }
+        let read_started = Instant::now();
         let read = self
             .shizuku
             .open_read(execution, &path)
             .map_err(clean_failure)
             .and_then(|mut file| read_bounded(&mut file, 8 * 1_024 * 1_024).map_err(clean_failure));
+        visual_timing("shizuku.xml_read", read_started);
+        let cleanup_started = Instant::now();
         let cleanup = self.cleanup_shizuku_temp(execution, &path);
+        visual_timing("shizuku.xml_cleanup", cleanup_started);
         match (read, cleanup) {
             (Ok(bytes), Ok(())) => Ok(bytes),
             (Err(error), Ok(())) => Err(error),
@@ -614,8 +638,13 @@ where
         })?;
         let child = primitive_execution(execution).map_err(clean_failure)?;
         let descriptor = descriptor.map(|(role, file)| (role, raw_fd(file)));
-        let result = crate::command::run_shizuku_guarded(&child, claim, &payload, descriptor)
-            .map_err(clean_failure)?;
+        let command_started = Instant::now();
+        let result = crate::command::run_shizuku_guarded(&child, claim, &payload, descriptor);
+        visual_timing(
+            &format!("shizuku.command.{operation}.one_guard_child"),
+            command_started,
+        );
+        let result = result.map_err(clean_failure)?;
         if !result.descriptors.is_empty() {
             return Err(clean_failure(DomainError::new(
                 ErrorCode::IoError,

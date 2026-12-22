@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -240,9 +241,15 @@ private class AccessibilityVisualAdapter(
                 if (admitted != current) throw AndroidExecutionException("STALE_AUTHORITY")
                 val root = activeRoot()
                     ?: throw AndroidExecutionException("CAPABILITY_UNAVAILABLE")
+                val traversalStarted = SystemClock.elapsedRealtimeNanos()
                 val hierarchy = readHierarchy(
                     root,
                     SystemClock.elapsedRealtime() + HIERARCHY_TIMEOUT_MS,
+                )
+                logVisualTiming(
+                    "accessibility.tree_traversal",
+                    traversalStarted,
+                    "nodes=${hierarchy.nodes.size}",
                 )
                 var handlesTransferred = false
                 try {
@@ -259,6 +266,7 @@ private class AccessibilityVisualAdapter(
                     )
                     val selected = hierarchy.nodes.take(maxNodes)
                     val handles = linkedMapOf<String, ObservedNode>()
+                    val serializationStarted = SystemClock.elapsedRealtimeNanos()
                     val publicNodes = buildJsonArray {
                         selected.forEachIndexed { index, node ->
                             val nodeRef = "$observationId/$index"
@@ -272,8 +280,7 @@ private class AccessibilityVisualAdapter(
                         runCatching { node.handle.recycle() }
                     }
                     onSceneStored()
-                    AndroidExecutionResult(
-                        buildJsonObject {
+                    val encoded = buildJsonObject {
                             put("display", current.geometryJson())
                             put("display_generation", current.generation)
                             root.packageName?.toString()?.boundedUtf8()?.let { packageName ->
@@ -285,8 +292,13 @@ private class AccessibilityVisualAdapter(
                             put("window_id", hierarchy.windowId)
                             put("scene_revision", revision)
                             put("hierarchy_sha256", hierarchy.sha256)
-                        }.toString().encodeToByteArray(),
+                        }.toString().encodeToByteArray()
+                    logVisualTiming(
+                        "accessibility.json_serialize",
+                        serializationStarted,
+                        "bytes=${encoded.size}",
                     )
+                    AndroidExecutionResult(encoded)
                 } finally {
                     if (!handlesTransferred) {
                         hierarchy.nodes.forEach { node -> runCatching { node.handle.recycle() } }
@@ -300,7 +312,9 @@ private class AccessibilityVisualAdapter(
         val admitted = input.expectedDisplay()
         val before = display.snapshot()
         if (admitted != before) throw AndroidExecutionException("STALE_AUTHORITY")
+        val captureStarted = SystemClock.elapsedRealtimeNanos()
         val screenshot = withTimeout(SCREENSHOT_TIMEOUT_MS) { takeScreenshot() }
+        logVisualTiming("accessibility.screenshot_capture", captureStarted)
         val buffer = screenshot.hardwareBuffer
         val wrapped = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
         if (wrapped == null) {
@@ -321,7 +335,9 @@ private class AccessibilityVisualAdapter(
             if (captured != admitted || software.width != admitted.width || software.height != admitted.height) {
                 throw AndroidExecutionException("STALE_AUTHORITY")
             }
+            val encodeStarted = SystemClock.elapsedRealtimeNanos()
             val encoded = encoder.encodeAuto(software)
+            logVisualTiming("accessibility.screenshot_encode", encodeStarted)
             try {
                 val completed = display.snapshot()
                 if (completed != admitted || encoded.width != admitted.width || encoded.height != admitted.height) {
@@ -571,6 +587,15 @@ private class AccessibilityVisualAdapter(
                 continuation.resumeWithException(AndroidExecutionException("IO_ERROR"))
             }
         }
+    }
+
+    private fun logVisualTiming(phase: String, startedNanos: Long, detail: String = "") {
+        if (service.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        val elapsedUs = (SystemClock.elapsedRealtimeNanos() - startedNanos) / 1_000
+        Log.d(
+            "DroidBridgeVisual",
+            "[DB_VISUAL_TIMING] phase=$phase elapsed_us=$elapsedUs $detail",
+        )
     }
 
     private fun readHierarchy(root: AccessibilityNodeInfo, deadline: Long): CollectedHierarchy = try {

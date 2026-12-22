@@ -42,6 +42,17 @@ const INTERACT_OBSERVE_NODES: u32 = 500;
 /// observation taken at once would describe the screen before the change and be stale when used.
 /// The device side then waits for the change it can see to settle.
 const INPUT_SETTLE: Duration = Duration::from_millis(200);
+
+#[cfg(debug_assertions)]
+fn visual_timing(phase: &str, started: Instant) {
+    eprintln!(
+        "[DB_VISUAL_TIMING] phase={phase} elapsed_us={}",
+        started.elapsed().as_micros()
+    );
+}
+
+#[cfg(not(debug_assertions))]
+fn visual_timing(_phase: &str, _started: Instant) {}
 /// How long a step of a sequence waits for what it was aimed at, longer when only its label is known
 /// because its page may still have to load, and how long a sequence goes on starting steps: a client
 /// gives up on a call that takes much longer.
@@ -1068,6 +1079,7 @@ where
             Err(failure) => return Err(failure),
         }
     }
+    let response_serialize_started = Instant::now();
     let encoded_bytes = serde_json::to_vec(&result)
         .map_err(|_| {
             verified_failure(DomainError::new(
@@ -1076,6 +1088,7 @@ where
             ))
         })?
         .len() as u64;
+    visual_timing("visual.response_serialize", response_serialize_started);
     if encoded_bytes > UI_ENVELOPE_LIMIT_BYTES as u64 {
         return Err(execution_failure(
             ErrorCode::ResourceLimit,
@@ -1124,6 +1137,7 @@ where
     A: ArtifactPort,
     P: VisualPrimitivePort,
 {
+    let observe_started = Instant::now();
     let observation_id = execution.execution_id.clone();
     observations
         .lock()
@@ -1157,4 +1171,1945 @@ where
             interact: VisualInteractFact {
                 coordinate: false,
                 node_unavailable_reason: Some(NODE_REFS_NOT_REQUESTED.to_owned()),
-                ttl_ms: VISUAL_OBSERVATION
+                ttl_ms: VISUAL_OBSERVATION_TTL_MS,
+            },
+            foreground: None,
+            image_ref: None,
+            image_format: None,
+            image_unavailable_reason: None,
+            nodes: None,
+            nodes_unavailable_reason: None,
+            nodes_truncated: None,
+        };
+        if input.include_image {
+            let source = envelope.image_source.as_ref().ok_or_else(|| {
+                verified_failure(DomainError::new(
+                    ErrorCode::IoError,
+                    "visual image source is missing",
+                ))
+            })?;
+            source.validate().map_err(verified_failure)?;
+            if let Some(reason) = &source.unavailable_reason {
+                result.image_unavailable_reason = Some(reason.clone());
+            } else if let Some(source_executor) = &source.executor {
+                if !source_is_current(current, source_executor, VisualRoute::Image) {
+                    result.image_unavailable_reason = Some("STALE_AUTHORITY".to_owned());
+                } else {
+                    let source_execution = execution_for_source(execution, source_executor);
+                    let clear = ClearMainScreen::new(primitives, observations)?;
+                    let capture_started = Instant::now();
+                    let captured = primitives.capture_image(&source_execution, &display, claim);
+                    visual_timing("observe.capture_image", capture_started);
+                    drop(clear);
+                    match captured {
+                        Ok(image) => {
+                            if let Err(error) = validate_captured_image(&image, &display) {
+                                result.image_unavailable_reason =
+                                    Some(error_code_token(error.code));
+                            } else {
+                                let mime = image_mime(image.format);
+                                match claim.publish(|| {
+                                    artifacts.publish_image_for_execution(
+                                        &execution.execution_id,
+                                        mime,
+                                        &image.bytes,
+                                    )
+                                }) {
+                                    Ok(metadata)
+                                        if metadata
+                                            .mime
+                                            .as_deref()
+                                            .is_none_or(|actual| actual == mime) =>
+                                    {
+                                        record.image_ref = Some(metadata.artifact_ref.clone());
+                                        published_image_ref = Some(metadata.artifact_ref.clone());
+                                        result.image_ref = Some(metadata.artifact_ref);
+                                        result.image_format = Some(image.format);
+                                    }
+                                    Ok(metadata) => {
+                                        let _ = artifacts.delete(&metadata.artifact_ref);
+                                        result.image_unavailable_reason =
+                                            Some("IO_ERROR".to_owned());
+                                    }
+                                    Err(error) if error.code == ErrorCode::Cancelled => {
+                                        return Err(verified_failure(error));
+                                    }
+                                    Err(error) => {
+                                        result.image_unavailable_reason =
+                                            Some(error_code_token(error.code));
+                                    }
+                                }
+                            }
+                        }
+                        Err(failure) if failure.cleanup_verified => {
+                            result.image_unavailable_reason =
+                                Some(error_code_token(failure.error.code));
+                        }
+                        Err(failure) => return Err(failure),
+                    }
+                }
+            }
+        }
+        claim.checkpoint().map_err(verified_failure)?;
+        // Every coordinate is scene-bound, even when the caller only requested an image. A
+        // hierarchy source is therefore admitted for every observation; node facts remain hidden
+        // when they were not requested.
+        {
+            let source = envelope.hierarchy_source.as_ref().ok_or_else(|| {
+                verified_failure(DomainError::new(
+                    ErrorCode::IoError,
+                    "visual hierarchy source is missing",
+                ))
+            })?;
+            source.validate().map_err(verified_failure)?;
+            if let Some(reason) = &source.unavailable_reason {
+                if input.include_nodes {
+                    result.nodes_unavailable_reason = Some(reason.clone());
+                }
+            } else if let Some(source_executor) = &source.executor {
+                if !source_is_current(current, source_executor, VisualRoute::Hierarchy) {
+                    if input.include_nodes {
+                        result.nodes_unavailable_reason = Some("STALE_AUTHORITY".to_owned());
+                    }
+                } else {
+                    let source_execution = execution_for_source(execution, source_executor);
+                    let hierarchy_started = Instant::now();
+                    let hierarchy_result = primitives.observe_hierarchy(
+                        &source_execution,
+                        &display,
+                        &observation_id,
+                        VISUAL_MAX_NODES,
+                        claim,
+                    );
+                    visual_timing("observe.hierarchy_total", hierarchy_started);
+                    match hierarchy_result {
+                        Ok(hierarchy) => {
+                            if let Err(error) =
+                                validate_hierarchy(&hierarchy, &display, source_executor.provider)
+                            {
+                                if input.include_nodes {
+                                    result.nodes_unavailable_reason =
+                                        Some(error_code_token(error.code));
+                                }
+                            } else {
+                                record.hierarchy_executor = Some(source_executor.clone());
+                                record.proof = Some(hierarchy.proof.clone());
+                                record.foreground_package = hierarchy
+                                    .foreground
+                                    .as_ref()
+                                    .and_then(|foreground| foreground.package.clone());
+                                result.foreground = hierarchy.foreground;
+                                if input.include_nodes {
+                                    let (nodes, left_out) =
+                                        listed_nodes(&hierarchy.nodes, input, &display.display);
+                                    record.node_refs = nodes
+                                        .iter()
+                                        .filter_map(|node| node.node_ref.clone())
+                                        .collect();
+                                    result.nodes = Some(nodes);
+                                    result.nodes_truncated = Some(hierarchy.truncated || left_out);
+                                }
+                                record.observed = Some(ObservedNodes {
+                                    max_nodes: VISUAL_MAX_NODES,
+                                    package: record.foreground_package.clone(),
+                                    nodes: hierarchy.nodes,
+                                });
+                            }
+                        }
+                        Err(failure) if failure.cleanup_verified => {
+                            if input.include_nodes {
+                                result.nodes_unavailable_reason =
+                                    Some(error_code_token(failure.error.code));
+                            }
+                        }
+                        Err(failure) => return Err(failure),
+                    }
+                }
+            }
+        }
+        result.interact = interact_fact(input, &record, &result);
+        let mut cache = observations.lock().map_err(|_| internal_visual_lock())?;
+        if input.screen.is_none()
+            && execution.executor.host == RuntimeHost::ApkRuntime
+            && !cache.second_screen_unsupported
+        {
+            result.notice = Some(second_screen::MISSING.to_owned());
+        }
+        cache.complete(record);
+        drop(cache);
+        let serialize_started = Instant::now();
+        let encoded = serde_json::to_value(result).map_err(|_| {
+            verified_failure(DomainError::new(
+                ErrorCode::InternalError,
+                "visual observe encoding failed",
+            ))
+        })?;
+        visual_timing("observe.serialize_value", serialize_started);
+        Ok(encoded)
+    })();
+    if result.is_err() {
+        let artifact_cleanup = published_image_ref
+            .as_deref()
+            .map_or(Ok(()), |artifact_ref| artifacts.delete(artifact_ref));
+        let reservation_cleanup = observations
+            .lock()
+            .map(|mut cache| cache.fail_reservation(&observation_id))
+            .map_err(|_| internal_visual_lock());
+        if let Err(error) = artifact_cleanup {
+            return Err(ExecutionFailure {
+                error,
+                cleanup_verified: false,
+            });
+        }
+        if reservation_cleanup.is_err() {
+            return Err(ExecutionFailure {
+                error: DomainError::new(
+                    ErrorCode::InternalError,
+                    "visual observation reservation cleanup failed",
+                ),
+                cleanup_verified: false,
+            });
+        }
+    }
+    visual_timing("observe.total", observe_started);
+    result
+}
+
+fn execute_view<A, P>(
+    artifacts: &A,
+    primitives: &P,
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    execution: &AdmittedExecution,
+    claim: &LocalExecutionClaim,
+    envelope: &VisualExecutionEnvelope,
+    input: &VisualViewInput,
+) -> Result<serde_json::Value, ExecutionFailure>
+where
+    A: ArtifactPort,
+    P: VisualPrimitivePort,
+{
+    let mut pinned = None;
+    let source = match &input.source {
+        VisualSource::ImageRef { image_ref } => {
+            pinned = observations
+                .lock()
+                .map_err(|_| internal_visual_lock())?
+                .pin_image(image_ref, envelope.admitted_at_ms);
+            artifacts
+                .metadata(image_ref)
+                .map_err(verified_failure)
+                .and_then(|metadata| {
+                    if metadata.mime.as_deref().is_none_or(|mime| {
+                        !matches!(mime, "image/heic" | "image/jpeg" | "image/png")
+                    }) {
+                        return Err(verified_failure(DomainError::invalid(
+                            "visual image_ref is not an image artifact",
+                        )));
+                    }
+                    artifacts
+                        .open(image_ref)
+                        .map(VisualTransformSource::ImmutableArtifact)
+                        .map_err(verified_failure)
+                })
+        }
+        VisualSource::Path { path } => envelope
+            .path_source_executor
+            .clone()
+            .map(|executor| VisualTransformSource::Path {
+                path: path.clone(),
+                executor,
+            })
+            .ok_or_else(|| {
+                verified_failure(DomainError::new(
+                    ErrorCode::IoError,
+                    "visual path source admission is missing",
+                ))
+            }),
+        VisualSource::ContentUri { content_uri } => {
+            Ok(VisualTransformSource::ContentUri(content_uri.clone()))
+        }
+    };
+    let source = match source {
+        Ok(source) => source,
+        Err(error) => {
+            if let Some(record) = pinned {
+                unpin_record(observations, &record)?;
+            }
+            return Err(error);
+        }
+    };
+    let transformed = primitives.transform(execution, source, input.region.clone(), claim);
+    if let Some(record) = pinned {
+        observations
+            .lock()
+            .map_err(|_| internal_visual_lock())?
+            .unpin(&record.observation_id);
+    }
+    let transformed = transformed?;
+    validate_transformed_image(&transformed).map_err(verified_failure)?;
+    let mime = image_mime(transformed.format);
+    let metadata = claim
+        .publish(|| {
+            artifacts.publish_image_for_execution(&execution.execution_id, mime, &transformed.bytes)
+        })
+        .map_err(verified_failure)?;
+    if metadata.mime.as_deref() != Some(mime) {
+        return match artifacts.delete(&metadata.artifact_ref) {
+            Ok(()) => Err(verified_failure(DomainError::new(
+                ErrorCode::IoError,
+                "visual image artifact MIME is invalid",
+            ))),
+            Err(error) => Err(ExecutionFailure {
+                error,
+                cleanup_verified: false,
+            }),
+        };
+    }
+    serde_json::to_value(VisualViewResult {
+        image_ref: metadata.artifact_ref,
+        width: transformed.width,
+        height: transformed.height,
+        format: transformed.format,
+    })
+    .map_err(|_| {
+        verified_failure(DomainError::new(
+            ErrorCode::InternalError,
+            "visual view encoding failed",
+        ))
+    })
+}
+
+/// Delivers the steps one after another, each with the checks a single interaction gets, and stops
+/// at the first one that cannot be delivered. A first step that fails fails the call.
+async fn execute_sequence<C, P>(
+    capabilities: &C,
+    primitives: &P,
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    execution: &AdmittedExecution,
+    claim: &LocalExecutionClaim,
+    envelope: &VisualExecutionEnvelope,
+    input: &VisualSequenceInput,
+) -> Result<serde_json::Value, ExecutionFailure>
+where
+    C: CapabilityPort,
+    P: VisualPrimitivePort,
+{
+    let current = capabilities.current().map_err(verified_failure)?;
+    let stops = || {
+        observations
+            .lock()
+            .map(|cache| cache.main_screen_stops)
+            .map_err(|_| internal_visual_lock())
+    };
+    let stops_before = stops()?;
+    let mut steps = Vec::with_capacity(input.steps.len());
+    for step in &input.steps {
+        let expected = match step {
+            VisualSequenceStep::Label(step) => {
+                let expected = expected_package(
+                    observations,
+                    envelope.admitted_at_ms,
+                    step.observation_id.as_ref(),
+                    envelope.second_screen,
+                )?;
+                // The user may have another app in front by now, with the same label on it.
+                if expected.is_none() && !envelope.second_screen {
+                    return Err(verified_failure(DomainError::invalid(LABEL_NEEDS_APP)));
+                }
+                expected
+            }
+            VisualSequenceStep::Interact(_) => None,
+        };
+        let route = step_route(step, envelope.second_screen);
+        let executor = crate::resolve_execution(&current, ExecutorRequest::Visual(route))
+            .map_err(verified_failure)?;
+        let executor = ExecutorRecord::from(&executor);
+        steps.push((
+            step,
+            expected,
+            route,
+            execution_for_source(execution, &executor),
+        ));
+    }
+    let started = Instant::now();
+    let mut result = VisualSequenceResult {
+        delivered: 0,
+        stopped: None,
+        unchanged_steps: Vec::new(),
+        observation: None,
+        observation_unavailable_reason: None,
+    };
+    for (number, (step, expected, route, execution)) in (1..).zip(&steps) {
+        let reached = Instant::now();
+        let patience = match step {
+            VisualSequenceStep::Label(_) => LABEL_PATIENCE,
+            VisualSequenceStep::Interact(_) if number > 1 => STEP_PATIENCE,
+            VisualSequenceStep::Interact(_) => Duration::ZERO,
+        };
+        let outcome = loop {
+            claim.checkpoint().map_err(verified_failure)?;
+            if !envelope.second_screen && stops()? != stops_before {
+                return Err(verified_failure(DomainError::new(
+                    ErrorCode::PermissionDenied,
+                    crate::user_stop::STOPPED,
+                )));
+            }
+            let outcome = if started.elapsed() > SEQUENCE_BUDGET {
+                Err(verified_failure(DomainError::new(
+                    ErrorCode::Timeout,
+                    SEQUENCE_OVER,
+                )))
+            } else if source_is_current(
+                &capabilities.current().map_err(verified_failure)?,
+                &execution.executor,
+                *route,
+            ) {
+                let now_ms = envelope
+                    .admitted_at_ms
+                    .saturating_add(started.elapsed().as_millis() as u64);
+                // Bound first: a step takes the same lock again.
+                let admitted = observations
+                    .lock()
+                    .map_err(|_| internal_visual_lock())?
+                    .admit_interaction(input.lease_id.as_ref(), now_ms);
+                match (admitted, step) {
+                    (Err(error), _) => Err(verified_failure(error)),
+                    (Ok(()), VisualSequenceStep::Label(step)) if envelope.second_screen => {
+                        second_screen::press_label(
+                            primitives,
+                            observations,
+                            execution,
+                            claim,
+                            expected.as_deref(),
+                            step,
+                        )
+                    }
+                    (Ok(()), VisualSequenceStep::Label(step)) => press_label(
+                        primitives,
+                        observations,
+                        execution,
+                        claim,
+                        &current,
+                        envelope,
+                        expected.as_deref(),
+                        step,
+                    ),
+                    (Ok(()), VisualSequenceStep::Interact(step)) if envelope.second_screen => {
+                        second_screen::interact(
+                            primitives,
+                            observations,
+                            execution,
+                            claim,
+                            envelope,
+                            step,
+                        )
+                    }
+                    (Ok(()), VisualSequenceStep::Interact(step)) => {
+                        execute_interact(primitives, observations, execution, claim, envelope, step)
+                    }
+                }
+            } else {
+                Err(verified_failure(DomainError::new(
+                    ErrorCode::StaleAuthority,
+                    "visual executor changed between two steps",
+                )))
+            };
+            match outcome {
+                Err(failure)
+                    if failure.cleanup_verified
+                        && may_still_appear(&failure.error)
+                        && reached.elapsed() < patience =>
+                {
+                    tokio::time::sleep(STEP_RETRY).await;
+                }
+                outcome => break outcome,
+            }
+        };
+        match outcome {
+            Ok(step) => {
+                if envelope.second_screen {
+                    second_screen::agent_has_the_app(observations, envelope.admitted_at_ms)?;
+                }
+                result.delivered = number;
+                if step["screen_changed"] == false {
+                    result.unchanged_steps.push(number);
+                }
+                if (number as usize) < steps.len() {
+                    tokio::time::sleep(INPUT_SETTLE).await;
+                }
+            }
+            Err(failure)
+                if number == 1
+                    || !failure.cleanup_verified
+                    || failure.error.reason == crate::user_stop::STOPPED =>
+            {
+                return Err(failure);
+            }
+            Err(failure) => {
+                claim.checkpoint().map_err(verified_failure)?;
+                result.stopped = Some(VisualSequenceStop {
+                    step: number,
+                    code: failure.error.code,
+                    reason: second_screen_guidance(failure.error.reason)
+                        .or_else(|| lease_guidance(failure.error.reason))
+                        .unwrap_or(if failure.error.code == ErrorCode::StaleReference {
+                            STEP_TARGET_GONE
+                        } else {
+                            failure.error.reason
+                        })
+                        .to_owned(),
+                });
+                break;
+            }
+        }
+    }
+    serde_json::to_value(result).map_err(|_| {
+        verified_failure(DomainError::new(
+            ErrorCode::InternalError,
+            "visual sequence encoding failed",
+        ))
+    })
+}
+
+const SEQUENCE_OVER: &str =
+    "the sequence took longer than 40 seconds; send the remaining steps in another call";
+const STEP_TARGET_GONE: &str = "what this step was aimed at is not on the screen as it was observed, so neither it nor any later step was sent. Go on from how the screen is now; a control that comes and goes by itself is best named by its label";
+const LABEL_ABSENT: &str = "no control on the screen has exactly this text or description";
+const LABEL_AMBIGUOUS: &str =
+    "several controls have this text or description; use the node_ref of the one you mean";
+const LABEL_UNSURE: &str = "the page has more controls than could be read, so this label may name another one as well; use the node_ref of the one you mean";
+const OTHER_SCREEN: &str = "the steps of one sequence must all be meant for the same screen";
+const LABEL_NEEDS_APP: &str =
+    "on the main screen a label needs the observation_id of the app it is meant for";
+
+/// A page that is still opening shows the control of the next step a moment later.
+fn may_still_appear(error: &DomainError) -> bool {
+    [
+        STALE_TARGET,
+        STALE_WINDOW,
+        STALE_SCENE,
+        LABEL_ABSENT,
+        LABEL_AMBIGUOUS,
+        second_screen::TARGET_CHANGED,
+    ]
+    .contains(&error.reason)
+}
+
+fn label_operation(step: &VisualLabelStep) -> &'static str {
+    match step.operation {
+        VisualLabelOperation::Tap => "tap",
+        VisualLabelOperation::LongPress => "long_press",
+    }
+}
+
+/// Where to press the one control that `label` names. Some toolkits report a control's parts as the
+/// lines of one description, so a whole line names it too. A button and the text on it are one
+/// control; two that lie apart are not, unless only one of them can be clicked.
+fn labelled_point(
+    scene: &VisualHierarchySnapshot,
+    expected_package: Option<&str>,
+    label: &str,
+) -> Result<(u32, u32), DomainError> {
+    if let Some(expected) = expected_package {
+        verify_foreground_package(scene, expected)?;
+    }
+    let display = &scene.display.display;
+    let label = label.trim();
+    let reads = |text: &Option<String>| {
+        text.as_ref().is_some_and(|text| {
+            text.trim() == label || text.lines().any(|line| line.trim() == label)
+        })
+    };
+    let named: Vec<_> = scene
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.enabled != Some(false)
+                && visible(&node.bounds, display.width, display.height)
+                && (reads(&node.text) || reads(&node.content_description))
+        })
+        .collect();
+    let clickable: Vec<_> = named
+        .iter()
+        .copied()
+        .filter(|node| node.clickable == Some(true))
+        .collect();
+    let named = if clickable.is_empty() {
+        named
+    } else {
+        clickable
+    };
+    let area = |node: &&VisualNode| {
+        i64::from(node.bounds.right - node.bounds.left)
+            * i64::from(node.bounds.bottom - node.bounds.top)
+    };
+    let absent = || DomainError::new(ErrorCode::NotFound, LABEL_ABSENT);
+    let inner = named.iter().copied().min_by_key(area).ok_or_else(absent)?;
+    let around = |node: &&VisualNode| {
+        node.bounds.left <= inner.bounds.left
+            && node.bounds.top <= inner.bounds.top
+            && node.bounds.right >= inner.bounds.right
+            && node.bounds.bottom >= inner.bounds.bottom
+    };
+    if !named.iter().all(around) {
+        return Err(DomainError::invalid(LABEL_AMBIGUOUS));
+    }
+    if scene.truncated {
+        return Err(DomainError::invalid(LABEL_UNSURE));
+    }
+    second_screen::centre(&inner.bounds, display).ok_or_else(absent)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn press_label<P: VisualPrimitivePort>(
+    primitives: &P,
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    execution: &AdmittedExecution,
+    claim: &LocalExecutionClaim,
+    current: &CapabilitySnapshot,
+    envelope: &VisualExecutionEnvelope,
+    expected_package: Option<&str>,
+    step: &VisualLabelStep,
+) -> Result<serde_json::Value, ExecutionFailure> {
+    // The input is checked against the scene it was found in, which only the same backend can do.
+    let source = envelope
+        .hierarchy_source
+        .as_ref()
+        .and_then(|source| source.executor.as_ref())
+        .filter(|source| {
+            **source == execution.executor
+                && source_is_current(current, source, VisualRoute::Hierarchy)
+        })
+        .ok_or_else(|| {
+            verified_failure(DomainError::new(
+                ErrorCode::CapabilityUnavailable,
+                "screen nodes are unavailable",
+            ))
+        })?;
+    let display = main_display(primitives, current, execution, claim)?;
+    let observation_id = new_uuid().map_err(verified_failure)?;
+    let scene = primitives.observe_hierarchy(
+        &execution_for_source(execution, source),
+        &display,
+        &observation_id,
+        VISUAL_MAX_NODES,
+        claim,
+    )?;
+    validate_hierarchy(&scene, &display, source.provider).map_err(verified_failure)?;
+    let (x, y) = labelled_point(&scene, expected_package, &step.label).map_err(verified_failure)?;
+    let target = VisualTarget {
+        max_nodes: VISUAL_MAX_NODES,
+        package: scene
+            .foreground
+            .as_ref()
+            .and_then(|foreground| foreground.package.clone()),
+        node: target_at(&scene.nodes, x, y),
+    };
+    let clear = ClearMainScreen::new(primitives, observations)?;
+    primitives.interact(
+        execution,
+        VisualInteractionRequest::Coordinate {
+            observation_id,
+            operation: label_operation(step).to_owned(),
+            from_x: x,
+            from_y: y,
+            to_x: None,
+            to_y: None,
+            duration_ms: None,
+            display,
+            proof: scene.proof,
+            target: Some(target),
+        },
+        claim,
+    )?;
+    drop(clear);
+    delivered(
+        observations,
+        execution,
+        label_operation(step),
+        InteractionTarget::Node,
+        None,
+    )
+}
+
+/// The result of an input that has just been delivered; the next observation waits for its effect.
+fn delivered(
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    execution: &AdmittedExecution,
+    operation: &str,
+    target: InteractionTarget,
+    screen_changed: Option<bool>,
+) -> Result<serde_json::Value, ExecutionFailure> {
+    observations
+        .lock()
+        .map_err(|_| internal_visual_lock())?
+        .last_input_at = Some(Instant::now());
+    serde_json::to_value(VisualInteractResult {
+        delivered: True,
+        operation: operation.to_owned(),
+        target,
+        execution_class: Some(execution.executor.execution_class),
+        screen_changed,
+        observation: None,
+        observation_unavailable_reason: None,
+    })
+    .map_err(|_| {
+        verified_failure(DomainError::new(
+            ErrorCode::InternalError,
+            "visual interaction encoding failed",
+        ))
+    })
+}
+
+fn execute_interact<P>(
+    primitives: &P,
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    execution: &AdmittedExecution,
+    claim: &LocalExecutionClaim,
+    envelope: &VisualExecutionEnvelope,
+    input: &VisualInteractInput,
+) -> Result<serde_json::Value, ExecutionFailure>
+where
+    P: VisualPrimitivePort,
+{
+    let interaction_started = Instant::now();
+    let (request, target, pinned) = match input {
+        VisualInteractInput::Tap { target, .. } => interaction_target(
+            observations,
+            execution,
+            envelope.admitted_at_ms,
+            target,
+            "tap",
+        )?,
+        VisualInteractInput::LongPress { target, .. } => interaction_target(
+            observations,
+            execution,
+            envelope.admitted_at_ms,
+            target,
+            "long_press",
+        )?,
+        VisualInteractInput::Swipe {
+            observation_id,
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            duration_ms,
+            ..
+        } => {
+            let record = pin_observation(observations, observation_id, envelope.admitted_at_ms)?;
+            let built = (|| {
+                let display = record
+                    .display
+                    .clone()
+                    .ok_or_else(|| verified_failure(stale_reference()))?;
+                require_observation_executor(&record, execution)?;
+                let proof = record
+                    .proof
+                    .clone()
+                    .ok_or_else(|| verified_failure(stale_reference()))?;
+                validate_point(&display.display, *from_x, *from_y).map_err(verified_failure)?;
+                validate_point(&display.display, *to_x, *to_y).map_err(verified_failure)?;
+                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Coordinate {
+                    observation_id: record.observation_id.clone(),
+                    operation: "swipe".to_owned(),
+                    from_x: *from_x,
+                    from_y: *from_y,
+                    to_x: Some(*to_x),
+                    to_y: Some(*to_y),
+                    duration_ms: Some(*duration_ms),
+                    display,
+                    proof,
+                    target: record
+                        .observed
+                        .as_ref()
+                        .map(|observed| observed.target(None)),
+                })
+            })();
+            let request = match built {
+                Ok(request) => request,
+                Err(error) => {
+                    unpin_record(observations, &record)?;
+                    return Err(error);
+                }
+            };
+            (request, InteractionTarget::Coordinate, Some(record))
+        }
+        VisualInteractInput::Text {
+            text,
+            node_ref: Some(node_ref),
+            ..
+        } => {
+            let record = observations
+                .lock()
+                .map_err(|_| internal_visual_lock())?
+                .pin_node(node_ref, envelope.admitted_at_ms)
+                .map_err(verified_failure)?;
+            let built = (|| {
+                require_observation_executor(&record, execution)?;
+                let display = record
+                    .display
+                    .clone()
+                    .ok_or_else(|| verified_failure(stale_reference()))?;
+                let proof = record
+                    .proof
+                    .clone()
+                    .ok_or_else(|| verified_failure(stale_reference()))?;
+                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Node {
+                    observation_id: record.observation_id.clone(),
+                    node_ref: node_ref.clone(),
+                    operation: "text".to_owned(),
+                    text: Some(text.clone()),
+                    display,
+                    proof,
+                })
+            })();
+            let request = match built {
+                Ok(request) => request,
+                Err(error) => {
+                    unpin_record(observations, &record)?;
+                    return Err(error);
+                }
+            };
+            (request, InteractionTarget::Node, Some(record))
+        }
+        VisualInteractInput::Text {
+            text,
+            node_ref: None,
+            observation_id,
+            ..
+        } => (
+            VisualInteractionRequest::FocusedText {
+                text: text.clone(),
+                expected_package: expected_package(
+                    observations,
+                    envelope.admitted_at_ms,
+                    observation_id.as_ref(),
+                    false,
+                )?,
+            },
+            InteractionTarget::Focused,
+            None,
+        ),
+        VisualInteractInput::Key {
+            key_code,
+            meta_state,
+            observation_id,
+            ..
+        } => (
+            VisualInteractionRequest::Key {
+                key_code: *key_code,
+                meta_state: *meta_state,
+                expected_package: expected_package(
+                    observations,
+                    envelope.admitted_at_ms,
+                    observation_id.as_ref(),
+                    false,
+                )?,
+            },
+            InteractionTarget::Focused,
+            None,
+        ),
+    };
+    let clear = ClearMainScreen::new(primitives, observations)?;
+    let tap_started = Instant::now();
+    let sent = primitives.interact(execution, request, claim);
+    visual_timing("interact.primitive", tap_started);
+    drop(clear);
+    if let Some(record) = pinned {
+        unpin_record(observations, &record)?;
+    }
+    sent?;
+    let response = delivered(
+        observations,
+        execution,
+        visual_interaction_operation(input),
+        target,
+        None,
+    )?;
+    visual_timing("interact.cycle_total", interaction_started);
+    Ok(response)
+}
+
+fn interaction_target(
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    execution: &AdmittedExecution,
+    now_ms: u64,
+    target: &PointTarget,
+    operation: &str,
+) -> Result<
+    (
+        VisualInteractionRequest,
+        InteractionTarget,
+        Option<VisualObservationRecord>,
+    ),
+    ExecutionFailure,
+> {
+    match target {
+        PointTarget::Node { node_ref } => {
+            let record = observations
+                .lock()
+                .map_err(|_| internal_visual_lock())?
+                .pin_node(node_ref, now_ms)
+                .map_err(verified_failure)?;
+            let built = (|| {
+                require_observation_executor(&record, execution)?;
+                let display = record
+                    .display
+                    .clone()
+                    .ok_or_else(|| verified_failure(stale_reference()))?;
+                let proof = record
+                    .proof
+                    .clone()
+                    .ok_or_else(|| verified_failure(stale_reference()))?;
+                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Node {
+                    observation_id: record.observation_id.clone(),
+                    node_ref: node_ref.clone(),
+                    operation: operation.to_owned(),
+                    text: None,
+                    display,
+                    proof,
+                })
+            })();
+            match built {
+                Ok(request) => Ok((request, InteractionTarget::Node, Some(record))),
+                Err(error) => {
+                    unpin_record(observations, &record)?;
+                    Err(error)
+                }
+            }
+        }
+        PointTarget::Coordinate {
+            observation_id,
+            x,
+            y,
+        } => {
+            let record = pin_observation(observations, observation_id, now_ms)?;
+            let built = (|| {
+                require_observation_executor(&record, execution)?;
+                let display = record
+                    .display
+                    .clone()
+                    .ok_or_else(|| verified_failure(stale_reference()))?;
+                let proof = record
+                    .proof
+                    .clone()
+                    .ok_or_else(|| verified_failure(stale_reference()))?;
+                validate_point(&display.display, *x, *y).map_err(verified_failure)?;
+                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Coordinate {
+                    observation_id: record.observation_id.clone(),
+                    operation: operation.to_owned(),
+                    from_x: *x,
+                    from_y: *y,
+                    to_x: None,
+                    to_y: None,
+                    duration_ms: None,
+                    display,
+                    proof,
+                    target: record
+                        .observed
+                        .as_ref()
+                        .map(|observed| observed.target(target_at(&observed.nodes, *x, *y))),
+                })
+            })();
+            match built {
+                Ok(request) => Ok((request, InteractionTarget::Coordinate, Some(record))),
+                Err(error) => {
+                    unpin_record(observations, &record)?;
+                    Err(error)
+                }
+            }
+        }
+    }
+}
+
+fn pin_observation(
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    observation_id: &UuidV4,
+    now_ms: u64,
+) -> Result<VisualObservationRecord, ExecutionFailure> {
+    observations
+        .lock()
+        .map_err(|_| internal_visual_lock())?
+        .pin_observation(observation_id, now_ms)
+        .map_err(verified_failure)
+}
+
+fn unpin_record(
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    record: &VisualObservationRecord,
+) -> Result<(), ExecutionFailure> {
+    observations
+        .lock()
+        .map_err(|_| internal_visual_lock())?
+        .unpin(&record.observation_id);
+    Ok(())
+}
+
+/// What the caller can address in an observation, stated at the observation itself so a caller does not
+/// discover the precondition through a rejected interaction.
+/// Whether some of the node lies on the display. A node with no area, or one scrolled off the
+/// display, shows nothing a model could read or tap.
+fn visible(bounds: &NodeBounds, width: u32, height: u32) -> bool {
+    let width = i32::try_from(width).unwrap_or(i32::MAX);
+    let height = i32::try_from(height).unwrap_or(i32::MAX);
+    let left = bounds.left.max(0);
+    let top = bounds.top.max(0);
+    let right = bounds.right.min(width);
+    let bottom = bounds.bottom.min(height);
+    left < right && top < bottom
+}
+
+/// The nodes an observation returns, and whether `max_nodes` left any out. Layout containers show
+/// nothing and take no input, so they are only returned on request; the record keeps them, because
+/// the check before input looks at everything under a point.
+fn listed_nodes(
+    nodes: &[VisualNode],
+    input: &VisualObserveInput,
+    display: &DisplayGeometry,
+) -> (Vec<VisualNode>, bool) {
+    let shown = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.trim().is_empty());
+    let useful = |node: &&VisualNode| {
+        let acts = [
+            node.clickable,
+            node.long_clickable,
+            node.checkable,
+            node.scrollable,
+            node.editable,
+            node.focused,
+        ];
+        input.include_layout
+            || visible(&node.bounds, display.width, display.height)
+                && (shown(&node.text)
+                    || shown(&node.content_description)
+                    || acts.contains(&Some(true)))
+    };
+    let mut listed: Vec<_> = nodes.iter().filter(useful).cloned().collect();
+    let left_out = listed.len() > input.max_nodes as usize;
+    listed.truncate(input.max_nodes as usize);
+    (listed, left_out)
+}
+
+fn interact_fact(
+    input: &VisualObserveInput,
+    record: &VisualObservationRecord,
+    result: &VisualObserveResult,
+) -> VisualInteractFact {
+    let node_unavailable_reason = if !record.node_refs.is_empty() {
+        None
+    } else if let Some(reason) = &result.nodes_unavailable_reason {
+        Some(reason.clone())
+    } else if input.include_nodes {
+        Some(NODE_REFS_UNAVAILABLE.to_owned())
+    } else {
+        Some(NODE_REFS_NOT_REQUESTED.to_owned())
+    };
+    VisualInteractFact {
+        coordinate: record.proof.is_some() && record.hierarchy_executor.is_some(),
+        node_unavailable_reason,
+        ttl_ms: VISUAL_OBSERVATION_TTL_MS,
+    }
+}
+
+/// The app in front when the caller observed, for input that names no node. The observation need not
+/// come from the executor that delivers the input: a package name means the same to every backend.
+fn expected_package(
+    observations: &Arc<Mutex<VisualObservationCache>>,
+    now_ms: u64,
+    observation_id: Option<&UuidV4>,
+    second_screen: bool,
+) -> Result<Option<String>, ExecutionFailure> {
+    let Some(observation_id) = observation_id else {
+        return Ok(None);
+    };
+    let record = pin_observation(observations, observation_id, now_ms)?;
+    unpin_record(observations, &record)?;
+    if record.second_screen != second_screen {
+        return Err(verified_failure(DomainError::invalid(OTHER_SCREEN)));
+    }
+    record
+        .foreground_package
+        .map(Some)
+        .ok_or_else(|| verified_failure(visual_stale(STALE_NO_WINDOW)))
+}
+
+fn require_observation_executor(
+    record: &VisualObservationRecord,
+    execution: &AdmittedExecution,
+) -> Result<(), ExecutionFailure> {
+    if record.hierarchy_executor.as_ref() != Some(&execution.executor) {
+        return Err(verified_failure(stale_reference()));
+    }
+    Ok(())
+}
+
+/// The App edition hosts the second screen through Shizuku, the root edition by itself. One that is
+/// still connecting is answered with an error, because using the main screen meanwhile would
+/// surprise the user.
+fn second_screen_offered(capability: &CapabilitySnapshot) -> bool {
+    let backend = match capability.context.host {
+        RuntimeHost::ApkRuntime => capability.resolver_facts.shizuku,
+        RuntimeHost::MagiskBackend => capability.resolver_facts.magisk_native,
+    };
+    backend != CapabilityState::Unavailable
+}
+
+pub(crate) fn is_for_second_screen<P, A, E, C, H>(
+    core: &RuntimeCore<P, A, E, C, H>,
+    capability: &CapabilitySnapshot,
+    call: &VisualCall,
+) -> bool
+where
+    P: PersistencePort + 'static,
+    A: ArtifactPort + Clone + 'static,
+    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    C: CapabilityPort + 'static,
+    H: HostControlPort + 'static,
+{
+    core.execution_port()
+        .is_for_second_screen(call, second_screen_offered(capability))
+}
+
+/// Whether an app that `screen` asks for opens on the second screen.
+pub(crate) fn works_on_second_screen<P, A, E, C, H>(
+    core: &RuntimeCore<P, A, E, C, H>,
+    capability: &CapabilitySnapshot,
+    screen: Option<VisualScreen>,
+) -> bool
+where
+    P: PersistencePort + 'static,
+    A: ArtifactPort + Clone + 'static,
+    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    C: CapabilityPort + 'static,
+    H: HostControlPort + 'static,
+{
+    is_for_second_screen(
+        core,
+        capability,
+        &VisualCall::Observe(VisualObserveInput {
+            include_image: false,
+            include_nodes: false,
+            max_nodes: 1,
+            include_layout: false,
+            screen,
+        }),
+    )
+}
+
+pub async fn handle_visual_public<P, A, E, C, H>(
+    core: &RuntimeCore<P, A, E, C, H>,
+    request_id: RequestId,
+    agent: Option<String>,
+    payload_sha256: String,
+    call: VisualCall,
+    timestamp: String,
+    now_ms: u64,
+) -> Result<serde_json::Value, crate::ToolFailure>
+where
+    P: PersistencePort + 'static,
+    A: ArtifactPort + Clone + 'static,
+    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    C: CapabilityPort + 'static,
+    H: HostControlPort + 'static,
+{
+    validate_visual_input(&call)?;
+    let capability = core.capability_snapshot()?;
+    let second_screen = is_for_second_screen(core, &capability, &call);
+    let (image_source, hierarchy_source) = match &call {
+        VisualCall::Observe(input) if !second_screen => (
+            input
+                .include_image
+                .then(|| VisualSourceAdmission::resolve(&capability, VisualRoute::Image)),
+            Some(VisualSourceAdmission::resolve(
+                &capability,
+                VisualRoute::Hierarchy,
+            )),
+        ),
+        _ if !second_screen && (wants_screen_back(&call) || names_a_label(&call)) => (
+            None,
+            Some(VisualSourceAdmission::resolve(
+                &capability,
+                VisualRoute::Hierarchy,
+            )),
+        ),
+        _ => (None, None),
+    };
+    let path_source_executor = match &call {
+        VisualCall::View(VisualViewInput {
+            source: VisualSource::Path { path },
+            ..
+        }) => {
+            let source_call = FilesystemCall::Inspect(FilesystemInspectInput {
+                target: FileTarget {
+                    target_type: FileTargetType::Path,
+                    value: path.clone(),
+                },
+                recursive: false,
+                max_depth: 1,
+                max_entries: 200,
+            });
+            Some(
+                resolve_filesystem_executor(&capability, core.execution_port(), &source_call)?
+                    .map(|executor| ExecutorRecord::from(&executor))
+                    .ok_or_else(|| {
+                        DomainError::new(
+                            ErrorCode::Unsupported,
+                            "visual path source has no filesystem executor",
+                        )
+                    })?,
+            )
+        }
+        _ => None,
+    };
+    let execution_id = new_uuid()?;
+    let route = visual_executor_request(&call, second_screen);
+    core.run_synchronous(
+        SynchronousAdmission {
+            request_id,
+            payload_sha256,
+            execution_id,
+            operation: format!("visual.{}", visual_action(&call)),
+            route: ExecutorRequest::Visual(route),
+            payload: ExecutionPayload::VisualCall(VisualExecutionEnvelope {
+                call,
+                admitted_at: timestamp.clone(),
+                admitted_at_ms: now_ms,
+                image_source,
+                hierarchy_source,
+                path_source_executor,
+                second_screen,
+                agent,
+            }),
+            settlement_bound_bytes: UI_ENVELOPE_LIMIT_BYTES as u64,
+            now_ms,
+        },
+        timestamp,
+        now_ms,
+    )
+    .await
+    .map_err(crate::ToolFailure::Settled)
+}
+
+fn visual_executor_request(call: &VisualCall, second_screen: bool) -> VisualRoute {
+    if second_screen {
+        return VisualRoute::SecondScreen;
+    }
+    match call {
+        VisualCall::SecondScreen(_) => VisualRoute::SecondScreen,
+        VisualCall::Observe(_) | VisualCall::Lease(_) => VisualRoute::Display,
+        VisualCall::View(_) => VisualRoute::Transform,
+        VisualCall::Interact(input) => interaction_route(input, false),
+        VisualCall::Sequence(input) => input
+            .steps
+            .first()
+            .map_or(VisualRoute::Display, |step| step_route(step, false)),
+    }
+}
+
+/// A label is found on the screen first and then pressed where it is.
+fn step_route(step: &VisualSequenceStep, second_screen: bool) -> VisualRoute {
+    match step {
+        VisualSequenceStep::Interact(input) => interaction_route(input, second_screen),
+        VisualSequenceStep::Label(_) if second_screen => VisualRoute::SecondScreen,
+        VisualSequenceStep::Label(_) => VisualRoute::CoordinateInput,
+    }
+}
+
+fn interaction_route(input: &VisualInteractInput, second_screen: bool) -> VisualRoute {
+    if second_screen {
+        return VisualRoute::SecondScreen;
+    }
+    match input {
+        VisualInteractInput::Tap {
+            target: PointTarget::Node { .. },
+            ..
+        }
+        | VisualInteractInput::LongPress {
+            target: PointTarget::Node { .. },
+            ..
+        }
+        | VisualInteractInput::Text {
+            node_ref: Some(_), ..
+        } => VisualRoute::AccessibilityNode,
+        VisualInteractInput::Tap {
+            target: PointTarget::Coordinate { .. },
+            ..
+        }
+        | VisualInteractInput::LongPress {
+            target: PointTarget::Coordinate { .. },
+            ..
+        }
+        | VisualInteractInput::Swipe { .. } => VisualRoute::CoordinateInput,
+        VisualInteractInput::Text { node_ref: None, .. } => VisualRoute::FocusedText,
+        VisualInteractInput::Key { .. } => VisualRoute::KeyInput,
+    }
+}
+
+/// Whether a call returns the screen it leads to.
+fn wants_screen_back(call: &VisualCall) -> bool {
+    match call {
+        VisualCall::Interact(input) => input.observe(),
+        VisualCall::Sequence(input) => input.observe,
+        VisualCall::SecondScreen(input) => {
+            matches!(input, contract::VisualSecondScreenInput::Open { .. })
+        }
+        _ => false,
+    }
+}
+
+fn names_a_label(call: &VisualCall) -> bool {
+    matches!(call, VisualCall::Sequence(input)
+        if input.steps.iter().any(|step| matches!(step, VisualSequenceStep::Label(_))))
+}
+
+fn visual_action(call: &VisualCall) -> &'static str {
+    match call {
+        VisualCall::Observe(_) => "observe",
+        VisualCall::View(_) => "view",
+        VisualCall::Interact(_) => "interact",
+        VisualCall::Sequence(_) => "sequence",
+        VisualCall::Lease(_) => "lease",
+        VisualCall::SecondScreen(_) => "second_screen",
+    }
+}
+
+fn visual_interaction_operation(input: &VisualInteractInput) -> &'static str {
+    match input {
+        VisualInteractInput::Tap { .. } => "tap",
+        VisualInteractInput::LongPress { .. } => "long_press",
+        VisualInteractInput::Swipe { .. } => "swipe",
+        VisualInteractInput::Text { .. } => "text",
+        VisualInteractInput::Key { .. } => "key",
+    }
+}
+
+fn executor_is_current(
+    current: &CapabilitySnapshot,
+    execution: &AdmittedExecution,
+    route: VisualRoute,
+) -> bool {
+    crate::resolve_execution(current, ExecutorRequest::Visual(route))
+        .map(|executor| ExecutorRecord::from(&executor) == execution.executor)
+        .unwrap_or(false)
+}
+
+fn source_is_current(
+    current: &CapabilitySnapshot,
+    executor: &ExecutorRecord,
+    route: VisualRoute,
+) -> bool {
+    crate::resolve_execution(current, ExecutorRequest::Visual(route))
+        .map(|value| ExecutorRecord::from(&value) == *executor)
+        .unwrap_or(false)
+}
+
+fn execution_for_source(
+    execution: &AdmittedExecution,
+    executor: &ExecutorRecord,
+) -> AdmittedExecution {
+    AdmittedExecution {
+        execution_id: execution.execution_id.clone(),
+        task_id: execution.task_id.clone(),
+        executor: executor.clone(),
+        payload: execution.payload.clone(),
+    }
+}
+
+fn validate_visual_input(call: &VisualCall) -> Result<(), DomainError> {
+    match call {
+        VisualCall::Observe(input)
+            if input.include_nodes && !(1..=VISUAL_MAX_NODES).contains(&input.max_nodes) =>
+        {
+            Err(DomainError::invalid("visual max_nodes is out of bounds"))
+        }
+        VisualCall::View(VisualViewInput {
+            region: Some(region),
+            ..
+        }) if region.width == 0 || region.height == 0 => Err(DomainError::invalid(
+            "visual region dimensions must be positive",
+        )),
+        VisualCall::Interact(input) => validate_interaction(input),
+        VisualCall::Sequence(input) => input.steps.iter().try_for_each(|step| match step {
+            VisualSequenceStep::Interact(input) => validate_interaction(input),
+            VisualSequenceStep::Label(_) => Ok(()),
+        }),
+        VisualCall::SecondScreen(contract::VisualSecondScreenInput::HandOver {
+            message: Some(message),
+            ..
+        }) if message.trim().is_empty() || message.chars().count() > HAND_OVER_MESSAGE_CHARS => {
+            Err(DomainError::invalid(
+                "hand_over message must have 1 to 120 characters",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_interaction(input: &VisualInteractInput) -> Result<(), DomainError> {
+    match input {
+        VisualInteractInput::Swipe { duration_ms, .. } if !(1..=10_000).contains(duration_ms) => {
+            Err(DomainError::invalid(
+                "visual swipe duration is out of bounds",
+            ))
+        }
+        VisualInteractInput::Text { text, .. } if text.len() > VISUAL_MAX_TEXT_BYTES => {
+            Err(DomainError::invalid("visual text is out of bounds"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_display(snapshot: &VisualDisplaySnapshot) -> Result<(), DomainError> {
+    if snapshot.display_generation == 0
+        || snapshot.display.width == 0
+        || snapshot.display.height == 0
+        || snapshot.display.width > 16_384
+        || snapshot.display.height > 16_384
+        || !matches!(snapshot.display.rotation, 0 | 90 | 180 | 270)
+        || snapshot.display.density_dpi == Some(0)
+    {
+        return Err(DomainError::new(
+            ErrorCode::IoError,
+            "visual display snapshot is invalid",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_hierarchy(
+    hierarchy: &VisualHierarchySnapshot,
+    admitted: &VisualDisplaySnapshot,
+    provider: crate::ProviderToken,
+) -> Result<(), DomainError> {
+    validate_display(&hierarchy.display)?;
+    if hierarchy.display != *admitted {
+        return Err(DomainError::new(
+            ErrorCode::StaleAuthority,
+            "visual hierarchy display changed",
+        ));
+    }
+    if hierarchy.nodes.len() > VISUAL_MAX_NODES as usize {
+        return Err(DomainError::new(
+            ErrorCode::ResourceLimit,
+            "visual hierarchy exceeds its bound",
+        ));
+    }
+    if let Some(foreground) = &hierarchy.foreground {
+        for value in [&foreground.package, &foreground.activity]
+            .into_iter()
+            .flatten()
+        {
+            if value.len() > 512 {
+                return Err(DomainError::new(
+                    ErrorCode::IoError,
+                    "visual foreground fact is invalid",
+                ));
+            }
+        }
+    }
+    let mut refs = BTreeSet::new();
+    for node in &hierarchy.nodes {
+        validate_node(node)?;
+        if let Some(node_ref) = &node.node_ref
+            && (provider != crate::ProviderToken::Accessibility
+                || node_ref.is_empty()
+                || node_ref.len() > 4_096
+                || !refs.insert(node_ref))
+        {
+            return Err(DomainError::new(
+                ErrorCode::IoError,
+                "visual node reference is invalid",
+            ));
+        }
+    }
+    match (&hierarchy.proof, provider) {
+        (
+            VisualSceneProof::Accessibility {
+                component_generation,
+                scene_revision,
+                hierarchy_sha256,
+                ..
+            },
+            crate::ProviderToken::Accessibility,
+        ) if *component_generation > 0 && *scene_revision > 0 && valid_sha256(hierarchy_sha256) => {
+        }
+        (
+            VisualSceneProof::Privileged { hierarchy_sha256 },
+            crate::ProviderToken::Shizuku | crate::ProviderToken::MagiskNative,
+        ) if valid_sha256(hierarchy_sha256) && refs.is_empty() => {}
+        _ => {
+            return Err(DomainError::new(
+                ErrorCode::IoError,
+                "visual hierarchy proof is invalid",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_node(node: &VisualNode) -> Result<(), DomainError> {
+    for value in [
+        &node.text,
+        &node.content_description,
+        &node.resource_id,
+        &node.class_name,
+        &node.package_name,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if value.len() > VISUAL_MAX_NODE_TEXT_BYTES {
+            return Err(DomainError::new(
+                ErrorCode::IoError,
+                "visual node text is invalid",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_captured_image(
+    image: &VisualEncodedImage,
+    admitted: &VisualDisplaySnapshot,
+) -> Result<(), DomainError> {
+    if image.captured_display.as_ref() != Some(admitted)
+        || image.width != admitted.display.width
+        || image.height != admitted.display.height
+    {
+        return Err(DomainError::new(
+            ErrorCode::StaleAuthority,
+            "visual image display changed",
+        ));
+    }
+    validate_encoded_image(image)
+}
+
+fn validate_transformed_image(image: &VisualEncodedImage) -> Result<(), DomainError> {
+    if image.captured_display.is_some()
+        || image.width == 0
+        || image.height == 0
+        || image.width > 16_384
+        || image.height > 16_384
+    {
+        return Err(DomainError::new(
+            ErrorCode::IoError,
+            "visual transform result is invalid",
+        ));
+    }
+    validate_encoded_image(image)
+}
+
+fn validate_encoded_image(image: &VisualEncodedImage) -> Result<(), DomainError> {
+    if image.bytes.is_empty() || image.bytes.len() > VISUAL_MAX_IMAGE_BYTES {
+        return Err(DomainError::new(
+            ErrorCode::ResourceLimit,
+            "visual image exceeds its bound",
+        ));
+    }
+    let valid = match image.format {
+        ImageFormat::Png => image.bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        ImageFormat::Heic => image.bytes.len() >= 12 && &image.bytes[4..8] == b"ftyp",
+        ImageFormat::Jpeg => {
+            image.bytes.starts_with(&[0xff, 0xd8]) && image.bytes.ends_with(&[0xff, 0xd9])
+        }
+    };
+    if !valid {
+        return Err(DomainError::new(
+            ErrorCode::IoError,
+            "visual image bytes do not match their format",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_point(display: &DisplayGeometry, x: u32, y: u32) -> Result<(), DomainError> {
+    if x >= display.width || y >= display.height {
+        return Err(DomainError::invalid(
+            "visual coordinate lies outside the observation",
+        ));
+    }
+    Ok(())
+}
+
+const fn image_mime(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Heic => "image/heic",
+        ImageFormat::Jpeg => "image/jpeg",
+        ImageFormat::Png => "image/png",
+    }
+}
+
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn error_code_token(code: ErrorCode) -> String {
+    serde_json::to_value(code)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "INTERNAL_ERROR".to_owned())
+}
+
+fn stale_reference() -> DomainError {
+    visual_stale(STALE_EXPIRED)
+}
+
+fn verified_failure(error: DomainError) -> ExecutionFailure {
+    ExecutionFailure {
+        error,
+        cleanup_verified: true,
+    }
+}
+
+fn internal_visual_lock() -> ExecutionFailure {
+    verified_failure(DomainError::new(
+        ErrorCode::InternalError,
+        "visual observation lock failed",
+    ))
+}
+
+/// Parses the bounded `uiautomator dump` vocabulary without turning XML attributes into
+/// actionable identity. Unknown attributes are ignored; malformed XML/attributes fail the
+/// entire hierarchy part so a partial tree is never published as complete truth.
+pub fn parse_privileged_hierarchy(
+    xml: &[u8],
+    max_nodes: u32,
+    display: VisualDisplaySnapshot,
+) -> Result<VisualHierarchySnapshot, DomainError> {
+    if xml.is_empty() || xml.len() > 8 * 1_024 * 1_024 {
+        return Err(DomainError::new(
+            ErrorCode::ResourceLimit,
+            "privileged hierarchy exceeds its bound",
+        ));
+    }
+    if !(1..=VISUAL_MAX_NODES).contains(&max_nodes) {
+        return Err(DomainError::invalid("visual max_nodes is out of bounds"));
+    }
+    let text = std::str::from_utf8(xml)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "privileged hierarchy is not UTF-8"))?;
+    if text.contains("<!DOCTYPE")
+        || text.contains("<!ENTITY")
+        || !text.contains("<hierarchy")
+        || !text.contains("</hierarchy>")
+    {
+        return Err(DomainError::new(
+            ErrorCode::IoError,
+            "privileged hierarchy document is invalid",
+        ));
+    }
+    validate_privileged_xml_structure(text)?;
+    let mut cursor = 0;
+    let mut nodes = Vec::new();
+    let mut node_count = 0usize;
+    while let Some(relative) = text[cursor..].find("<node") {
+        let start = cursor + relative;
+        let boundary = text.as_bytes().get(start + 5).copied();
+        if !boundary.is_some_and(|byte| byte.is_ascii_whitespace() || byte == b'/' || byte == b'>')
+        {
+            cursor = start + 5;
+            continue;
+        }
+        let end = xml_tag_end(text, start + 5)?;
+        let attributes = parse_xml_attributes(&text[start + 5..end])?;
+        let node = privileged_node(&attributes)?;
+        node_count = node_count.checked_add(1).ok_or_else(|| {
+            DomainError::new(
+                ErrorCode::ResourceLimit,
+                "privileged hierarchy node overflow",
+            )
+        })?;
+        if nodes.len() < max_nodes as usize {
+            nodes.push(node);
+        }
+        cursor = end + 1;
+    }
+    if node_count == 0 || text.matches("</node>").count() > node_count {
+        return Err(DomainError::new(
+            ErrorCode::IoError,
+            "privileged hierarchy has invalid node structure",
+        ));
+    }
+    let foreground = nodes
+        .iter()
+        .find_map(|node| node.package_name.clone())
+        .map(|package| ForegroundFact {
+            package: Some(package),
+            activity: None,
+        });
+    Ok(VisualHierarchySnapshot {
+        display,
+        foreground,
+        nodes,
+        truncated: node_count > max_nodes as usize,
+        proof: VisualSceneProof::Privileged {
+            hierarchy_sha256: Sha256::digest(xml)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        },
+    })
+}
+
+fn validate_privileged_xml_structure(text: &str) -> Result<(), DomainError> {
+    let mut cursor = 0usize;
+    let mut stack: Vec<&str> = Vec::new();
+    let mut root_seen = false;
+    let mut declaration_seen = false;
+    while cursor < text.len() {
+        let Some(relative) = text[cursor..].find('<') else {
+            if !text[cursor..].trim().is_empty() {
+                return Err(invalid_xml_structure());
+            }
+            break;
+        };
+        let start = cursor + relative;
+        if !text[cursor..start].trim().is_empty() {
+            return Err(invalid_xml_structure());
+        }
+        if text[start..].starts_with("<?xml") {
+            if declaration_seen || root_seen || !stack.is_empty() {
+                return Err(invalid_xml_structure());
+            }
+            let end = text[start + 5..]
+                .find("?>")
+                .map(|relative| start + 5 + relative + 2)
+                .ok_or_else(invalid_xml_structure)?;
+            declaration_seen = true;
+            cursor = end;
+            continue;
+        }
+        if text[start..].starts_with("<!") || text[start..].starts_with("<?") {
+            return Err(invalid_xml_structure());
+        }
+        let end = xml_tag_end(text, start + 1)?;
+        let raw = text[start + 1..end].trim();
+        if let Some(closing) = raw.strip_prefix('/') {
+            let name = closing.trim();
+            if name.contains(char::is_whitespace) || stack.pop() != Some(name) {
+                return Err(invalid_xml_structure());
+            }
+        } else {
+            let self_closing = raw.ends_with('/');
+            let body = raw.strip_suffix('/').unwrap_or(raw).trim_end();
+            let name_end = body.find(char::is_whitespace).unwrap_or(body.len());
+            let name = &body[..name_end];
+            parse_xml_attributes(&body[name_end..])?;
+            match name {
+                "hierarchy" if !root_seen && stack.is_empty() => root_seen = true,
+                "node" if stack.first() == Some(&"hierarchy") => {}
+                _ => return Err(invalid_xml_structure()),
+            }
+            if !self_closing {
+                stack.push(name);
+            } else if name == "hierarchy" {
+                return Err(invalid_xml_structure());
+            }
+        }
+        cursor = end + 1;
+    }
+    if !root_seen || !stack.is_empty() {
+        return Err(invalid_xml_structure());
+    }
+    Ok(())
+}
+
+fn invalid_xml_structure() -> DomainError {
+    DomainError::new(
+        ErrorCode::IoError,
+        "privileged hierarchy has invalid XML structure",
+    )
+}
+
+fn xml_tag_end(text: &str, mut cursor: usize) -> Result<usize, DomainError> {
+    let bytes = text.as_bytes();
+    let mut quote = None;
+    while let Some(&byte) = bytes.get(cursor) {
+        match (quote, byte) {
+            (None, b'\'' | b'"') => quote = Some(byte),
+            (Some(open), close) if open == close => quote = None,
+            (None, b'>') => return Ok(cursor),
+            _ => {}
+        }
+        cursor += 1;
+    }
+    Err(DomainError::new(
+        ErrorCode::IoError,
+        "privileged hierarchy has an unterminated node",
+    ))
+}
+
+fn parse_xml_attributes(value: &str) -> Result<BTreeMap<String, String>, DomainError> {
+    let bytes = value.as_bytes();
+    let mut cursor = 0;
+    let mut attributes = BTreeMap::new();
+    while cursor < bytes.len() {
+        while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] == b'/' {
+            break;
+        }
+        let key_start = cursor;
+        while bytes
+            .get(cursor)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':'))
+        {
+            cursor += 1;
+        }
+        if cursor == key_start {
+            return Err(invalid_xml_attribute());
+        }
+        let key = &value[key_start..cursor];
+        while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
+            cursor += 1;
+        }
+        if bytes.get(cursor) != Some(&b'=') {
+            return Err(invalid_xml_attribute());
+        }
+        cursor += 1;
+        while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
+            cursor += 1;
+        }
+        let quote = *bytes.get(cursor).ok_or_else(invalid_xml_attribute)?;
+        if !matches!(quote, b'\'' | b'"') {
+            return Err(invalid_xml_attribute());
+        }
+        cursor += 1;
+        let value_start = cursor;
+        while bytes.get(cursor).is_some_and(|byte| *byte != quote) {
+            if bytes[cursor] == b'<' {
+                return Err(invalid_xml_attribute());
+            }
+            cursor += 1;
+        }
+        if bytes.get(cursor) != Some(&quote) {
+            return Err(invalid_xml_attribute());
+        }
+        let decoded = decode_xml_attribute(&value[value_start..cursor])?;
+        if attributes.insert(key.to_owned(), decoded).is_some() {
+            return Err(invalid_xml_attribute());
+        }
+        cursor += 1;
+    }
+    Ok(attributes)
+}
+
+fn decode_xml_attribute(value: &str) -> Result<String, DomainError> {
+    let mut decoded = String::with_capacity(value.len());
+    let mut cursor = 0;
+    while let Some(relative) = value[cursor..].find('&') {
+        let start = cursor + relative;
+        decoded.push_str(&value[cursor..start]);
+        let end = value[start..]
+            .find(';')
+            .map(|relative| start + relative)
+            .ok_or_else(invalid_xml_attribute)?;
+        let entity = &value[start + 1..end];
+        let character = match entity {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            numeric if numeric.starts_with("#x") => u32::from_str_radix(&numeric[2..], 16)
+                .ok()
+                .and_then(char::from_u32)
+                .ok_or_else(invalid_xml_attribute)?,
+            numeric if numeric.starts_with('#') => numeric[1..]
+                .parse::<u32>()
+                .ok()
+                .and_then(char::from_u32)
+                .ok_or_else(invalid_xml_attribute)?,
+            _ => return Err(invalid_xml_attribute()),
+        };
+        decoded.push(character);
+        cursor = end + 1;
+    }
+    decoded.push_str(&value[cursor..]);
+    Ok(decoded)
+}
+
+fn privileged_node(attributes: &BTreeMap<String, String>) -> Result<VisualNode, DomainError> {
+    let bounds = attributes
+        .get("bounds")
+        .ok_or_else(invalid_xml_attribute)
+        .and_then(|value| parse_bounds(value))?;
+    Ok(VisualNode {
+        node_ref: None,
+        text: optional_nonempty(attributes, "text"),
+        content_description: optional_nonempty(attributes, "content-desc"),
+        resource_id: optional_nonempty(attributes, "resource-id"),
+        class_name: optional_nonempty(attributes, "class"),
+        package_name: optional_nonempty(attributes, "package"),
+        bounds,
+        checkable: optional_bool(attributes, "checkable")?,
+        checked: optional_bool(attributes, "checked")?,
+        clickable: optional_bool(attributes, "clickable")?,
+        enabled: optional_bool(attributes, "enabled")?,
+        focusable: optional_bool(attributes, "focusable")?,
+        focused: optional_bool(attributes, "focused")?,
+        scrollable: optional_bool(attributes, "scrollable")?,
+        long_clickable: optional_bool(attributes, "long-clickable")?,
+        password: optional_bool(attributes, "password")?,
+        selected: optional_bool(attributes, "selected")?,
+        editable: None,
+    })
+}
+
+fn optional_nonempty(attributes: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    attributes
+        .get(key)
+        .filter(|value| !value.is_empty())
+        .cloned()
+}
+
+fn optional_bool(
+    attributes: &BTreeMap<String, String>,
+    key: &str,
+) -> Result<Option<bool>, DomainError> {
+    attributes
+        .get(key)
+        .map(|value| match value.as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(invalid_xml_attribute()),
+        })
+        .transpose()
+}
+
+fn parse_bounds(value: &str) -> Result<contract::NodeBounds, DomainError> {
+    let normalized = value
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .ok_or_else(invalid_xml_attribute)?;
+    let (first, second) = normalized
+        .split_once("][")
+        .ok_or_else(invalid_xml_attribute)?;
+    let (left, top) = parse_coordinate_pair(first)?;
+    let (right, bottom) = parse_coordinate_pair(second)?;
+    // An empty rect (right < left or bottom < top) is how Android reports a node with no visible
+    // area; it is observed device data, not a malformed attribute.
+    Ok(contract::NodeBounds {
+        left,
+        top,
+        right,
+        bottom,
+    })
+}
+
+fn parse_coordinate_pair(value: &str) -> Result<(i32, i32), DomainError> {
+    let (first, second) = value.split_once(',').ok_or_else(invalid_xml_attribute)?;
+    let first = first.parse().map_err(|_| invalid_xml_attribute())?;
+    let second = second.parse().map_err(|_| invalid_xml_attribute())?;
+    Ok((first, second))
+}
+
+fn invalid_xml_attribute() -> DomainError {
+    DomainError::new(
+        ErrorCode::IoError,
+        "privileged hierarchy attribute is invalid",
+    )
+}
