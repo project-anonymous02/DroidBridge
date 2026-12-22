@@ -280,6 +280,32 @@ async fn mcp_read_is_a_separate_native_image_tool_and_does_not_submit_a_visual_a
     assert!(host.queries().is_empty());
 }
 
+#[tokio::test]
+async fn mcp_read_supports_the_second_screen_as_native_image_content() {
+    let (facade, host) = facade();
+    let response = facade
+        .handle(
+            request(
+                "tools/call",
+                None,
+                &body(json!(45), "tools/call", json!({
+                    "name":"read",
+                    "arguments":{"screen":"second"},
+                    "_meta":meta()
+                })),
+            ),
+            TOKEN,
+        )
+        .await;
+    assert_eq!(response.status, 200);
+    let result = json_body(&response)["result"].clone();
+    assert_eq!(result["content"][1]["type"], "image");
+    assert_eq!(result["content"][1]["mimeType"], "image/jpeg");
+    assert_eq!(result["structuredContent"]["screen"], "second");
+    assert!(host.submitted().is_empty());
+    assert!(host.queries().is_empty());
+}
+
 fn tool_call(name: &str, arguments: Value) -> McpRequest {
     let mut meta = meta();
     meta["io.droidbridge/requestId"] = json!(REQUEST_ID);
