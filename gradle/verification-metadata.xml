@@ -2897,5 +2897,10 @@
             <sha256 value="e3d070ebb7910452578628845974f3ae1d2106362ff8875b4f2509a141946ce9" origin="SHA-256 from Maven Central"/>
          </artifact>
       </component>
+      <component group="org.jetbrains.kotlin.plugin.serialization" name="org.jetbrains.kotlin.plugin.serialization.gradle.plugin" version="2.5.0">
+         <artifact name="org.jetbrains.kotlin.plugin.serialization.gradle.plugin-2.5.0.pom">
+            <sha256 value="5bc92a485d9f338f16b5bd251ee519fc5098b523bdba429dcba409ec676fc327" origin="SHA-256 from Maven Central"/>
+         </artifact>
+      </component>
    </components>
 </verification-metadata>
