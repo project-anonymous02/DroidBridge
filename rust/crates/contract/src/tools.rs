@@ -2191,7 +2191,7 @@ pub struct ActionSpec {
     pub capability_requirement: &'static str,
 }
 
-pub const ACTION_SPECS: [ActionSpec; 34] = [
+pub const ACTION_SPECS: [ActionSpec; 35] = [
     ActionSpec {
         tool: "context",
         action: "status",
@@ -2274,6 +2274,12 @@ pub const ACTION_SPECS: [ActionSpec; 34] = [
         tool: "network",
         action: "diagnose",
         automation_compatible: true,
+        capability_requirement: "dynamic",
+    },
+    ActionSpec {
+        tool: "visual",
+        action: "events",
+        automation_compatible: false,
         capability_requirement: "dynamic",
     },
     ActionSpec {

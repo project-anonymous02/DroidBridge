@@ -150,7 +150,7 @@ fn i1_g02_catalog_fields_defaults_bounds_and_internal_schemas_are_serializable()
         16
     );
     assert_eq!(serde_json::to_value(TaskState::Created).unwrap(), "created");
-    assert_eq!(metadata["actions"].as_array().unwrap().len(), 34);
+    assert_eq!(metadata["actions"].as_array().unwrap().len(), 35);
     assert_eq!(
         metadata["result_schema_bindings"]
             .as_object()
@@ -181,7 +181,10 @@ fn i1_g02_catalog_fields_defaults_bounds_and_internal_schemas_are_serializable()
             .get("result.network.packet.decode")
             .is_some()
     );
+    assert!(schema["schemas"].get("result.visual.events").is_some());
     assert!(schema["schemas"].get("result.visual.observe").is_some());
+    assert!(metadata["result_schema_bindings"].get("visual.events").is_some());
+    assert!(ACTION_SPECS.iter().any(|spec| spec.tool == "visual" && spec.action == "events"));
     for names in metadata["result_schema_bindings"]
         .as_object()
         .unwrap()

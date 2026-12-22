@@ -145,6 +145,7 @@ fn schema_bundle() -> SchemaBundle {
         "result.visual.second_screen",
         schema_for!(VisualSecondScreenResult),
     );
+    schemas.insert("result.visual.events", schema_for!(VisualEventsResult));
     schemas.insert("result.visual.observe", schema_for!(VisualObserveResult));
     schemas.insert("result.visual.view", schema_for!(VisualViewResult));
     SchemaBundle {
@@ -221,6 +222,7 @@ pub fn result_schema_bindings() -> Value {
             ],
         ),
         ("network.diagnose", vec!["result.network.diagnose"]),
+        ("visual.events", vec!["result.visual.events"]),
         ("visual.observe", vec!["result.visual.observe"]),
         ("visual.view", vec!["result.visual.view"]),
         ("visual.interact", vec!["result.visual.interact"]),

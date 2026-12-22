@@ -219,6 +219,41 @@ async fn mcp_read_rejects_unknown_screen_names_before_reaching_the_host() {
 }
 
 #[tokio::test]
+async fn mcp_visual_events_is_advertised_and_routes_to_the_runtime_event_stream() {
+    let (facade, host) = facade();
+    host.reply_submit(json!({
+        "protocol_version": 1,
+        "request_id": REQUEST_ID,
+        "outcome": "success",
+        "result": {
+            "stream_id": "runtime-session-1",
+            "latest_sequence": 2,
+            "oldest_sequence": 1,
+            "gap": false,
+            "snapshot_required": false,
+            "events": []
+        }
+    }));
+    let response = facade
+        .handle(
+            tool_call("visual", json!({
+                "action": "events",
+                "input": {"after_sequence": 0, "limit": 5}
+            })),
+            TOKEN,
+        )
+        .await;
+    assert_eq!(response.status, 200);
+    let result = json_body(&response)["result"].clone();
+    assert_eq!(result["structuredContent"]["stream_id"], "runtime-session-1");
+    let submitted = host.submitted();
+    assert_eq!(submitted.len(), 1);
+    assert_eq!(submitted[0]["payload"]["tool"], "visual");
+    assert_eq!(submitted[0]["payload"]["action"], "events");
+    assert_eq!(submitted[0]["payload"]["input"]["limit"], 5);
+}
+
+#[tokio::test]
 async fn mcp_read_is_a_separate_native_image_tool_and_does_not_submit_a_visual_artifact_call() {
     let (facade, host) = facade();
     let response = facade
@@ -408,6 +443,11 @@ async fn i10_g04_supported_method_set_is_exactly_the_five_2026_methods() {
             "PublicError"
         );
     }
+    let visual = tools.iter().find(|tool| tool["name"] == "visual").unwrap();
+    assert!(visual["inputSchema"]["oneOf"].as_array().unwrap().iter().any(|variant| {
+        variant.pointer("/properties/action/const") == Some(&json!("events"))
+    }), "visual.events must be discoverable through MCP tools/list");
+    assert!(visual["outputSchema"].to_string().contains("VisualEventsResult"));
     assert!(listed["result"].get("nextCursor").is_none());
     println!(
         "MCP_SCHEMA_METRICS input_bytes={} tool_list_bytes={}",

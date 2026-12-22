@@ -106,7 +106,8 @@ const fn presentation(name: &str) -> ToolPresentation {
         b"visual" => (
             "Screen",
             concat!(
-                "- Observe, view images or interact. observe returns UI controls by default; request include_image=true only when visual appearance or image-only content is needed. The separate read tool returns actual rendered screen pixels as native MCP image content, without OCR or UI-node dependence.\n",
+                "- Observe, view images or interact. events provides the resumable visual event stream; continue with stream_id and after_sequence, and take a fresh observation when snapshot_required is true.\n",
+                "- observe returns UI controls by default; request include_image=true only when visual appearance or image-only content is needed. The separate read tool returns actual rendered screen pixels as native MCP image content, without OCR or UI-node dependence.\n",
                 "- To read text or find a labelled control, observe with include_image=false. For what only a picture shows, include_nodes=false.\n",
                 "- Coordinates: current observation_id and native display pixels. One observation_id serves any number of coordinate inputs for 5 minutes, as long as the same app is in front and the same control is at that spot.\n",
                 "- When the user shares their screen with you live, you already see it: observe once with screen=\"main\", include_image=false and include_nodes=false, then send inputs with that observation_id. Take a screenshot only when the live picture is not clear enough.\n",
@@ -229,6 +230,13 @@ fn tool_examples(name: &str) -> Result<Value, DomainError> {
             }
         ]),
         "visual" => json!([
+            {
+                "action": "events",
+                "input": {
+                    "after_sequence": 0,
+                    "limit": 50
+                }
+            },
             {
                 "action": "observe",
                 "input": {
