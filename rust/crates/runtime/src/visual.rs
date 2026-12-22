@@ -979,26 +979,6 @@ impl VisualObservationCache {
         let version = previous.checked_add(1).ok_or_else(|| {
             DomainError::new(ErrorCode::ResourceLimit, "visual observation version exhausted")
         })?;
-        let superseded: Vec<_> = self.records.values()
-            .filter(|old| old.scope_key == scope_key && old.version < version)
-            .cloned()
-            .collect();
-        for old in superseded {
-            let generation = old.display.as_ref().map_or(0, |display| display.display_generation);
-            self.append_event(
-                "observation.invalidated",
-                &old.scope_key,
-                generation,
-                stream_id,
-                occurred_at,
-                Some(old.observation_id.clone()),
-                Some(old.version),
-                Some(record.observation_id.as_str().to_owned()),
-            )?;
-            if old.pins == 0 {
-                self.remove(old.observation_id.as_str());
-            }
-        }
         let sequence = self.event_sequence.checked_add(1).ok_or_else(|| {
             DomainError::new(ErrorCode::ResourceLimit, "visual event sequence exhausted")
         })?;
@@ -1124,14 +1104,15 @@ impl VisualObservationCache {
             self.remove(key);
             return Err(stale_reference());
         }
-        let stale = self.records.get(key).is_some_and(|record| {
-            self.scope_versions
-                .get(&record.scope_key)
-                .is_some_and(|version| *version != record.version)
+        let stale_generation = self.records.get(key).is_some_and(|record| {
+            record.display.as_ref().is_some_and(|display| {
+                let screen = if record.second_screen { "second" } else { "main" };
+                self.screen_generations
+                    .get(screen)
+                    .is_some_and(|current| *current != display.display_generation)
+            })
         });
-        if stale {
-            if let Some(record) = self.records.get(key) {
-            }
+        if stale_generation {
             self.remove(key);
             return Err(stale_reference());
         }
@@ -3548,18 +3529,18 @@ mod observation_sync_tests {
         let other_screen = record(true);
         let (second_screen_version, second_screen_sequence) = cache.complete_versioned(other_screen, "runtime-a", "t3").unwrap();
         assert_eq!((version_one, sequence_one), (1, 2));
-        assert_eq!((version_two, sequence_two), (2, 4));
-        assert_eq!((second_screen_version, second_screen_sequence), (1, 5));
+        assert_eq!((version_two, sequence_two), (2, 3));
+        assert_eq!((second_screen_version, second_screen_sequence), (1, 4));
     }
 
     #[test]
-    fn a_newer_observation_rejects_the_older_version() {
+    fn newer_observations_keep_older_references_valid_within_the_same_display_generation() {
         let mut cache = VisualObservationCache::default();
         let first = record(false);
         let first_id = first.observation_id.clone();
         cache.complete_versioned(first, "runtime-a", "t1").unwrap();
         cache.complete_versioned(record(false), "runtime-a", "t2").unwrap();
-        assert!(cache.pin_observation(&first_id, 2).is_err());
+        assert!(cache.pin_observation(&first_id, 2).is_ok());
     }
 
     #[test]
@@ -3628,7 +3609,7 @@ mod observation_sync_tests {
         ).unwrap();
         assert!(page.gap);
         assert!(page.snapshot_required);
-        assert_eq!(page.oldest_sequence, 133);
+        assert_eq!(page.oldest_sequence, 4);
         assert_eq!(page.events.len(), 100);
     }
 }
