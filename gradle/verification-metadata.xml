@@ -2892,5 +2892,10 @@
             <sha256 value="3a499ed34a0d9ee0f1bcc39230021a1cd4e2f7dd0426ab6844f585465d41dcd7" origin="SHA-256 from Maven Central"/>
          </artifact>
       </component>
+      <component group="org.jetbrains.kotlin.plugin.compose" name="org.jetbrains.kotlin.plugin.compose.gradle.plugin" version="2.5.0">
+         <artifact name="org.jetbrains.kotlin.plugin.compose.gradle.plugin-2.5.0.pom">
+            <sha256 value="e3d070ebb7910452578628845974f3ae1d2106362ff8875b4f2509a141946ce9" origin="SHA-256 from Maven Central"/>
+         </artifact>
+      </component>
    </components>
 </verification-metadata>
