@@ -47,7 +47,17 @@ jobs:
           java-version: "21"
       - uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-37.0 build-tools;36.0.0
+          packages: platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;29.0.14206865
+      - name: Configure Android NDK
+        run: |
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned cargo-ndk
+        run: |
+          cargo install --locked cargo-ndk --version 4.1.2
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo-ndk" --version
       - uses: gradle/actions/setup-gradle@v4
       - name: Register pinned Linux AAPT2 checksum
         run: |
@@ -70,6 +80,13 @@ jobs:
           bash gradlew --update-locks 'org.jetbrains.kotlin:*' --write-locks :standalone:dependencies :ui-common:dependencies
       - name: Build debug APK
         run: bash gradlew --no-configuration-cache :standalone:assembleDebug
+      - name: Upload debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: droidbridge-debug-apk
+          path: standalone/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
       - name: Upload regenerated Gradle lockfiles
         if: always()
         uses: actions/upload-artifact@v4
