@@ -56,10 +56,12 @@ fn visual_observe_defaults_avoid_screenshot_but_keep_interaction_nodes() {
 #[test]
 fn visual_events_accepts_a_resumable_bounded_cursor() {
     let call: VisualCall = serde_json::from_value(json!({
-        "operation": "events",
-        "stream_id": "runtime-session-1",
-        "after_sequence": 12,
-        "limit": 25
+        "action": "events",
+        "input": {
+            "stream_id": "runtime-session-1",
+            "after_sequence": 12,
+            "limit": 25
+        }
     }))
     .expect("visual events cursor is valid");
     let VisualCall::Events(input) = call else {
@@ -69,7 +71,7 @@ fn visual_events_accepts_a_resumable_bounded_cursor() {
     assert_eq!(input.after_sequence, 12);
     assert_eq!(input.limit, 25);
 
-    let defaults: VisualCall = serde_json::from_value(json!({ "operation": "events" }))
+    let defaults: VisualCall = serde_json::from_value(json!({ "action": "events", "input": {} }))
         .expect("event cursor defaults are valid");
     let VisualCall::Events(defaults) = defaults else {
         panic!("expected visual events call");

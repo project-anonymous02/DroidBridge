@@ -464,6 +464,31 @@ pub(super) async fn execute_second_screen<A: ArtifactPort, P: VisualPrimitivePor
     if result.is_ok() && works_there {
         agent_has_the_app(observations, envelope.admitted_at_ms)?;
     }
+    if result.is_ok() {
+        let event_type = match &envelope.call {
+            VisualCall::SecondScreen(VisualSecondScreenInput::Open { .. }) => Some("second_screen.opened"),
+            VisualCall::SecondScreen(VisualSecondScreenInput::Close {}) => Some("second_screen.closed"),
+            VisualCall::SecondScreen(VisualSecondScreenInput::HandOver { .. }) => Some("second_screen.handoff"),
+            _ => None,
+        };
+        if let Some(event_type) = event_type {
+            if let Ok(mut cache) = observations.lock() {
+                let stream_id = super::visual_stream_id(execution);
+                if cache.stream_id.as_deref() == Some(stream_id.as_str()) {
+                    let _ = cache.append_event(
+                        event_type,
+                        "second",
+                        0,
+                        &stream_id,
+                        &envelope.admitted_at,
+                        None,
+                        None,
+                        Some(execution.execution_id.as_str().to_owned()),
+                    );
+                }
+            }
+        }
+    }
     if matches!(&result, Err(failure) if failure.error.reason == NOT_SUPPORTED) {
         observations
             .lock()
@@ -683,7 +708,7 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
         observation_id: observation_id.clone(),
         observed_at: envelope.admitted_at.clone(),
         observation_version: 0,
-        stream_id: execution.executor.fence.runtime_instance_id.as_str().to_owned(),
+        stream_id: super::visual_stream_id(execution),
         stream_sequence: 0,
         screen: VisualScreen::Second,
         notice: None,
@@ -735,7 +760,7 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
     let (version, sequence) = cache
         .complete_versioned(
             record,
-            execution.executor.fence.runtime_instance_id.as_str(),
+            &super::visual_stream_id(execution),
             &envelope.admitted_at,
         )
         .map_err(verified_failure)?;
@@ -808,6 +833,7 @@ pub(super) fn press_label<P: VisualPrimitivePort>(
     observations: &Arc<Mutex<VisualObservationCache>>,
     execution: &AdmittedExecution,
     claim: &LocalExecutionClaim,
+    envelope: &VisualExecutionEnvelope,
     expected_package: Option<&str>,
     step: &VisualLabelStep,
 ) -> Result<serde_json::Value, ExecutionFailure> {
@@ -821,7 +847,49 @@ pub(super) fn press_label<P: VisualPrimitivePort>(
         VisualLabelOperation::Tap => SecondScreenRequest::Tap { place, x, y },
         VisualLabelOperation::LongPress => SecondScreenRequest::LongPress { place, x, y },
     };
-    let (facts, _) = ask(primitives, execution, claim, &request)?;
+    let stream_id = super::visual_stream_id(execution);
+    let event_record = step.observation_id.as_ref().and_then(|id| {
+        observations.lock().ok()?.records.get(id.as_str()).cloned()
+    });
+    {
+        let mut cache = observations.lock().map_err(|_| internal_visual_lock())?;
+        let _ = cache.append_event(
+            "interaction.started",
+            "second",
+            scene.display.display_generation,
+            &stream_id,
+            &envelope.admitted_at,
+            step.observation_id.as_ref().map(|id| id.as_str().to_owned()),
+            event_record.as_ref().map(|record| record.version),
+            Some(execution.execution_id.as_str().to_owned()),
+        );
+    }
+    let sent = ask(primitives, execution, claim, &request);
+    let (facts, _) = match sent {
+        Ok(reply) => reply,
+        Err(error) => {
+            if let Ok(mut cache) = observations.lock() {
+                let _ = cache.append_event(
+                    "interaction.failed", "second", scene.display.display_generation,
+                    &stream_id, &envelope.admitted_at, step.observation_id.as_ref().map(|id| id.as_str().to_owned()),
+                    event_record.as_ref().map(|record| record.version),
+                    Some(execution.execution_id.as_str().to_owned()),
+                );
+            }
+            return Err(error);
+        }
+    };
+    if let Ok(mut cache) = observations.lock() {
+        let _ = cache.append_event(
+            "interaction.completed", "second", scene.display.display_generation,
+            &stream_id, &envelope.admitted_at, step.observation_id.as_ref().map(|id| id.as_str().to_owned()),
+            event_record.as_ref().map(|record| record.version),
+            Some(execution.execution_id.as_str().to_owned()),
+        );
+        if let Some(record) = event_record.as_ref() {
+            let _ = cache.invalidate_record(record, &stream_id, &envelope.admitted_at, execution.execution_id.as_str());
+        }
+    }
     delivered(
         observations,
         execution,
@@ -997,7 +1065,43 @@ pub(super) fn interact<P: VisualPrimitivePort>(
             return Err(verified_failure(stale_reference()));
         }
     };
-    let (facts, _) = ask(primitives, execution, claim, &request)?;
+    let event_record = {
+        let cache = observations.lock().map_err(|_| internal_visual_lock())?;
+        let observation_id = match input {
+            VisualInteractInput::Tap { target: PointTarget::Coordinate { observation_id, .. }, .. }
+            | VisualInteractInput::LongPress { target: PointTarget::Coordinate { observation_id, .. }, .. }
+            | VisualInteractInput::Swipe { observation_id, .. }
+            | VisualInteractInput::Text { observation_id: Some(observation_id), .. }
+            | VisualInteractInput::Key { observation_id: Some(observation_id), .. } => Some(observation_id.as_str()),
+            VisualInteractInput::Text { node_ref: Some(node_ref), .. } => cache.node_owners.get(node_ref).map(String::as_str),
+            VisualInteractInput::Tap { target: PointTarget::Node { node_ref }, .. }
+            | VisualInteractInput::LongPress { target: PointTarget::Node { node_ref }, .. } => cache.node_owners.get(node_ref).map(String::as_str),
+            _ => None,
+        };
+        observation_id.and_then(|id| cache.records.get(id).cloned())
+    };
+    let stream_id = super::visual_stream_id(execution);
+    if let Some(record) = event_record.as_ref() {
+        let mut cache = observations.lock().map_err(|_| internal_visual_lock())?;
+        let _ = cache.append_record_event("interaction.started", record, record.version, &stream_id, &envelope.admitted_at, execution.execution_id.as_str());
+    }
+    let sent = ask(primitives, execution, claim, &request);
+    let (facts, _) = match sent {
+        Ok(reply) => reply,
+        Err(error) => {
+            if let Some(record) = event_record.as_ref() {
+                if let Ok(mut cache) = observations.lock() {
+                    let _ = cache.append_record_event("interaction.failed", record, record.version, &stream_id, &envelope.admitted_at, execution.execution_id.as_str());
+                }
+            }
+            return Err(error);
+        }
+    };
+    if let Some(record) = event_record.as_ref() {
+        let mut cache = observations.lock().map_err(|_| internal_visual_lock())?;
+        let _ = cache.append_record_event("interaction.completed", record, record.version, &stream_id, &envelope.admitted_at, execution.execution_id.as_str());
+        let _ = cache.invalidate_record(record, &stream_id, &envelope.admitted_at, execution.execution_id.as_str());
+    }
     delivered(
         observations,
         execution,

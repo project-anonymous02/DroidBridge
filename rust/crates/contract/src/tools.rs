@@ -1236,7 +1236,7 @@ pub struct VisualLeaseResult {
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualEventsInput {
-    /// Runtime stream identity returned by a previous observation or event page. Omit only for a fresh cursor.
+    /// Opaque runtime-fence stream identity returned by a previous observation or event page. Omit only for a fresh cursor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_id: Option<String>,
     /// Return events strictly after this sequence number.
