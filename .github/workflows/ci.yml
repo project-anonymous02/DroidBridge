@@ -80,7 +80,7 @@ jobs:
           PY
       - name: Refresh Kotlin dependency locks
         run: |
-          bash gradlew --update-locks 'org.jetbrains.kotlin:*' --write-locks :standalone:dependencies :ui-common:dependencies
+          bash gradlew --write-verification-metadata sha256 --update-locks 'org.jetbrains.kotlin:*' --write-locks :standalone:dependencies :ui-common:dependencies
       - name: Build debug APK
         run: bash gradlew --no-configuration-cache :standalone:assembleDebug
       - name: Upload debug APK
@@ -100,6 +100,13 @@ jobs:
             standalone/gradle.lockfile
             ui-common/gradle.lockfile
           if-no-files-found: warn
+      - name: Upload regenerated dependency verification metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regenerated-gradle-verification-metadata
+          path: gradle/verification-metadata.xml
+          if-no-files-found: error
 
   rust-runtime:
     name: Rust runtime tests
