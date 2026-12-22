@@ -1939,9 +1939,49 @@ fn tool_definitions() -> Result<Value, DomainError> {
                     "properties":{"screen":{"type":"string","enum":["main","second"]}},
                     "required":["screen"],
                     "additionalProperties":false,
-                    "examples":[{"screen":"main"}]
+                    "examples":[{"screen":"main"},{"screen":"second"}]
                 },
-                "outputSchema": {"type":"object"},
+                "outputSchema": {
+                    "$schema": dialect.clone(),
+                    "type":"object",
+                    "properties": {
+                        "screen":{"type":"string","enum":["main","second"]},
+                        "mime":{"type":"string","const":"image/jpeg"},
+                        "size":{"type":"integer","minimum":1,"maximum":8388608},
+                        "captured_at_epoch_ms":{"type":"integer","minimum":0},
+                        "format":{"type":"string","const":"jpeg"},
+                        "width":{"type":"integer","minimum":1,"maximum":16384},
+                        "height":{"type":"integer","minimum":1,"maximum":16384},
+                        "display_generation":{"type":"integer","minimum":0},
+                        "generation":{"type":"integer","minimum":0},
+                        "display":{
+                            "type":"object",
+                            "properties":{
+                                "width":{"type":"integer","minimum":1,"maximum":16384},
+                                "height":{"type":"integer","minimum":1,"maximum":16384},
+                                "rotation":{"type":"integer"},
+                                "density_dpi":{"type":"integer","minimum":1}
+                            },
+                            "required":["width","height","rotation","density_dpi"],
+                            "additionalProperties":true
+                        },
+                        "memory_only":{"type":"boolean"},
+                        "open":{"type":"boolean"},
+                        "answer":{"type":"integer","minimum":0},
+                        "app":{"type":"string"},
+                        "borrowed":{"type":"boolean"},
+                        "returned":{"type":"boolean"},
+                        "waiting":{"type":"boolean"},
+                        "closes":{"type":"boolean"},
+                        "stopped_by_user":{"type":"boolean"},
+                        "finished_by_user":{"type":"boolean"},
+                        "main_screen_app":{"type":"string"},
+                        "message":{"type":"string"},
+                        "foreground":{"type":"object","additionalProperties":true}
+                    },
+                    "required":["screen"],
+                    "additionalProperties":true
+                },
                 "annotations": {"title":"Read screen","readOnlyHint":true,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}
             }));
             continue;

@@ -398,6 +398,11 @@ async fn i10_g04_supported_method_set_is_exactly_the_five_2026_methods() {
         if tool["name"] == "read" {
             assert_eq!(tool["inputSchema"]["required"], json!(["screen"]));
             assert_eq!(tool["inputSchema"]["properties"]["screen"]["enum"], json!(["main", "second"]));
+            assert_eq!(tool["inputSchema"]["examples"], json!([{"screen":"main"},{"screen":"second"}]));
+            assert_eq!(tool["outputSchema"]["properties"]["screen"]["enum"], json!(["main", "second"]));
+            assert_eq!(tool["outputSchema"]["properties"]["mime"]["const"], "image/jpeg");
+            assert_eq!(tool["outputSchema"]["required"], json!(["screen"]));
+            assert_eq!(tool["outputSchema"]["additionalProperties"], true);
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             assert_eq!(tool["annotations"]["destructiveHint"], false);
             continue;
