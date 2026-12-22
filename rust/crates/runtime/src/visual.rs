@@ -860,6 +860,8 @@ impl VisualObservationCache {
         if self.stream_id.as_deref() == Some(stream_id) {
             return Ok(());
         }
+        #[cfg(test)]
+        eprintln!("VISUAL_STREAM_ROTATE current={:?} next={}", self.stream_id, stream_id);
         // A new runtime fence is a new authority domain. Nothing from the previous host/session
         // may survive into this stream, including leases, observations, cursors, or UI state.
         self.records.clear();
@@ -1101,6 +1103,8 @@ impl VisualObservationCache {
             now_ms.saturating_sub(record.created_at_ms) >= VISUAL_OBSERVATION_TTL_MS
         });
         if expired {
+            #[cfg(test)]
+            eprintln!("VISUAL_PIN_EXPIRED key={} now={} created={}", key, now_ms, self.records.get(key).map_or(0, |record| record.created_at_ms));
             self.remove(key);
             return Err(stale_reference());
         }
@@ -1110,6 +1114,10 @@ impl VisualObservationCache {
                 .is_some_and(|version| *version != record.version)
         });
         if stale {
+            #[cfg(test)]
+            if let Some(record) = self.records.get(key) {
+                eprintln!("VISUAL_PIN_VERSION_STALE key={} scope={} record={} current={:?}", key, record.scope_key, record.version, self.scope_versions.get(&record.scope_key));
+            }
             self.remove(key);
             return Err(stale_reference());
         }
