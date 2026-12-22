@@ -108,7 +108,7 @@ jobs:
           PY
       - name: Refresh Kotlin dependency locks
         run: |
-          bash gradlew --write-verification-metadata sha256 --update-locks 'org.jetbrains.kotlin:*' --write-locks :standalone:dependencies :ui-common:dependencies :root-frontend:dependencies
+          bash gradlew --write-verification-metadata sha256 --update-locks 'org.jetbrains.kotlin:*' --update-locks 'org.jetbrains.kotlin.plugin.compose:*' --write-locks :standalone:dependencies :ui-common:dependencies :root-frontend:dependencies
       - name: Build standalone and root-frontend debug APKs
         run: bash gradlew --no-configuration-cache :standalone:assembleDebug :root-frontend:assembleDebug :root-frontend:lintDebug
       - name: Upload debug APKs
@@ -178,6 +178,9 @@ jobs:
           if ($wrapper -notmatch 'gradle-9\.6\.0-bin\.zip') { throw 'Gradle Wrapper 9.6.0 is not configured' }
           $gradleText = (& .\gradlew.bat --version --no-daemon | Out-String)
           if ($LASTEXITCODE -ne 0 -or $gradleText -notmatch 'Gradle 9\.6\.0') { throw 'Gradle Wrapper 9.6.0 verification failed' }
+      - name: Refresh root Compose plugin lock
+        shell: pwsh
+        run: .\gradlew.bat --write-verification-metadata sha256 --update-locks 'org.jetbrains.kotlin.plugin.compose:*' --write-locks buildEnvironment :root-frontend:dependencies
       - name: Build pinned Android libpcap dependency
         shell: pwsh
         run: pwsh -NoProfile -File tools/build-libpcap.ps1
