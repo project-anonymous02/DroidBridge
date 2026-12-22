@@ -860,7 +860,6 @@ impl VisualObservationCache {
         if self.stream_id.as_deref() == Some(stream_id) {
             return Ok(());
         }
-        eprintln!("VISUAL_STREAM_ROTATE test={:?} current={:?} next={}", std::thread::current().name(), self.stream_id, stream_id);
         // A new runtime fence is a new authority domain. Nothing from the previous host/session
         // may survive into this stream, including leases, observations, cursors, or UI state.
         self.records.clear();
@@ -945,9 +944,24 @@ impl VisualObservationCache {
             let prefix = format!("{stream_id}:{screen}:");
             let stale: Vec<_> = self.records.values()
                 .filter(|previous| previous.scope_key.starts_with(&prefix))
-                .map(|previous| previous.observation_id.as_str().to_owned())
+                .cloned()
                 .collect();
-            for key in stale { self.remove(&key); }
+            for previous in stale {
+                let previous_generation = previous.display.as_ref().map_or(0, |display| display.display_generation);
+                self.append_event(
+                    "observation.invalidated",
+                    &previous.scope_key,
+                    previous_generation,
+                    stream_id,
+                    occurred_at,
+                    Some(previous.observation_id.clone()),
+                    Some(previous.version),
+                    Some(record.observation_id.as_str().to_owned()),
+                )?;
+                if previous.pins == 0 {
+                    self.remove(previous.observation_id.as_str());
+                }
+            }
             self.append_event(
                 "display.generation_changed",
                 screen,
@@ -965,6 +979,26 @@ impl VisualObservationCache {
         let version = previous.checked_add(1).ok_or_else(|| {
             DomainError::new(ErrorCode::ResourceLimit, "visual observation version exhausted")
         })?;
+        let superseded: Vec<_> = self.records.values()
+            .filter(|old| old.scope_key == scope_key && old.version < version)
+            .cloned()
+            .collect();
+        for old in superseded {
+            let generation = old.display.as_ref().map_or(0, |display| display.display_generation);
+            self.append_event(
+                "observation.invalidated",
+                &old.scope_key,
+                generation,
+                stream_id,
+                occurred_at,
+                Some(old.observation_id.clone()),
+                Some(old.version),
+                Some(record.observation_id.as_str().to_owned()),
+            )?;
+            if old.pins == 0 {
+                self.remove(old.observation_id.as_str());
+            }
+        }
         let sequence = self.event_sequence.checked_add(1).ok_or_else(|| {
             DomainError::new(ErrorCode::ResourceLimit, "visual event sequence exhausted")
         })?;
@@ -974,7 +1008,6 @@ impl VisualObservationCache {
         record.scope_key = scope_key.clone();
         record.version = version;
         self.scope_versions.insert(scope_key.clone(), version);
-        eprintln!("VISUAL_COMPLETE test={:?} id={} screen={} previous={} version={} scope={}", std::thread::current().name(), observation_id, screen, previous, version, scope_key);
         self.complete(record);
         self.event_sequence = sequence;
         self.events.push_back(VisualEventFact {
@@ -1018,21 +1051,6 @@ impl VisualObservationCache {
             Some(version),
             Some(correlation_id.to_owned()),
         )
-    }
-
-    fn invalidate_record(
-        &mut self,
-        record: &VisualObservationRecord,
-        stream_id: &str,
-        occurred_at: &str,
-        correlation_id: &str,
-    ) -> Result<u64, DomainError> {
-        let current = self.scope_versions.get(&record.scope_key).copied().unwrap_or(record.version);
-        let next = current.checked_add(1).ok_or_else(|| {
-            DomainError::new(ErrorCode::ResourceLimit, "visual observation version exhausted")
-        })?;
-        self.scope_versions.insert(record.scope_key.clone(), next);
-        self.append_record_event("observation.invalidated", record, next, stream_id, occurred_at, correlation_id)
     }
 
     fn events_page(
@@ -1103,7 +1121,6 @@ impl VisualObservationCache {
             now_ms.saturating_sub(record.created_at_ms) >= VISUAL_OBSERVATION_TTL_MS
         });
         if expired {
-            eprintln!("VISUAL_PIN_EXPIRED key={} now={} created={}", key, now_ms, self.records.get(key).map_or(0, |record| record.created_at_ms));
             self.remove(key);
             return Err(stale_reference());
         }
@@ -1114,7 +1131,6 @@ impl VisualObservationCache {
         });
         if stale {
             if let Some(record) = self.records.get(key) {
-                eprintln!("VISUAL_PIN_VERSION_STALE test={:?} key={} scope={} record={} current={:?}", std::thread::current().name(), key, record.scope_key, record.version, self.scope_versions.get(&record.scope_key));
             }
             self.remove(key);
             return Err(stale_reference());
@@ -2146,9 +2162,6 @@ fn press_label<P: VisualPrimitivePort>(
             event_record.as_ref().map(|record| record.version),
             Some(execution.execution_id.as_str().to_owned()),
         );
-        if let Some(record) = event_record.as_ref() {
-            let _ = cache.invalidate_record(record, &stream_id, &envelope.admitted_at, execution.execution_id.as_str());
-        }
     }
     delivered(
         observations,
@@ -2388,12 +2401,6 @@ where
                 "interaction.completed",
                 record,
                 record.version,
-                &stream_id,
-                &envelope.admitted_at,
-                execution.execution_id.as_str(),
-            );
-            let _ = cache.invalidate_record(
-                record,
                 &stream_id,
                 &envelope.admitted_at,
                 execution.execution_id.as_str(),
@@ -3541,8 +3548,8 @@ mod observation_sync_tests {
         let other_screen = record(true);
         let (second_screen_version, second_screen_sequence) = cache.complete_versioned(other_screen, "runtime-a", "t3").unwrap();
         assert_eq!((version_one, sequence_one), (1, 2));
-        assert_eq!((version_two, sequence_two), (2, 3));
-        assert_eq!((second_screen_version, second_screen_sequence), (1, 4));
+        assert_eq!((version_two, sequence_two), (2, 4));
+        assert_eq!((second_screen_version, second_screen_sequence), (1, 5));
     }
 
     #[test]
@@ -3571,6 +3578,7 @@ mod observation_sync_tests {
             "t3",
         ).unwrap();
         assert!(page.events.iter().any(|event| event.event_type == "display.generation_changed"));
+        assert!(page.events.iter().any(|event| event.event_type == "observation.invalidated"));
     }
 
     #[test]
@@ -3620,7 +3628,7 @@ mod observation_sync_tests {
         ).unwrap();
         assert!(page.gap);
         assert!(page.snapshot_required);
-        assert_eq!(page.oldest_sequence, 4);
+        assert_eq!(page.oldest_sequence, 133);
         assert_eq!(page.events.len(), 100);
     }
 }

@@ -901,9 +901,6 @@ pub(super) fn press_label<P: VisualPrimitivePort>(
             event_record.as_ref().map(|record| record.version),
             Some(execution.execution_id.as_str().to_owned()),
         );
-        if let Some(record) = event_record.as_ref() {
-            let _ = cache.invalidate_record(record, &stream_id, &envelope.admitted_at, execution.execution_id.as_str());
-        }
     }
     delivered(
         observations,
@@ -1115,7 +1112,6 @@ pub(super) fn interact<P: VisualPrimitivePort>(
     if let Some(record) = event_record.as_ref() {
         let mut cache = observations.lock().map_err(|_| internal_visual_lock())?;
         let _ = cache.append_record_event("interaction.completed", record, record.version, &stream_id, &envelope.admitted_at, execution.execution_id.as_str());
-        let _ = cache.invalidate_record(record, &stream_id, &envelope.admitted_at, execution.execution_id.as_str());
     }
     delivered(
         observations,
