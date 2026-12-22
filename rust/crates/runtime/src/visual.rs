@@ -41,7 +41,7 @@ const INTERACT_OBSERVE_NODES: u32 = 500;
 /// or a key a few frames later (a keyboard begins to slide, a page begins to open), so an
 /// observation taken at once would describe the screen before the change and be stale when used.
 /// The device side then waits for the change it can see to settle.
-const INPUT_SETTLE: Duration = Duration::from_millis(200);
+const INPUT_SETTLE: Duration = Duration::from_millis(300);
 
 #[cfg(debug_assertions)]
 fn visual_timing(phase: &str, started: Instant) {
