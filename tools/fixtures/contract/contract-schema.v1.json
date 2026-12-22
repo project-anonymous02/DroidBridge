@@ -2615,7 +2615,7 @@
               "default": "compact"
             },
             "namespace": {
-              "description": "A tool name, such as `visual`: lists its actions with the fields each takes. Empty lists the tools.",
+              "description": "A root tool name, such as `visual`: lists its actions and input fields. `read` is a direct tool with no actions. Empty lists all root tools.",
               "type": "string",
               "default": ""
             }
@@ -10353,6 +10353,7 @@
             "command",
             "network",
             "visual",
+            "read",
             "android",
             "automation",
             "task_control"
@@ -12904,6 +12905,7 @@
             "command",
             "network",
             "visual",
+            "read",
             "android",
             "automation",
             "task_control"
@@ -13418,6 +13420,7 @@
             "command",
             "network",
             "visual",
+            "read",
             "android",
             "automation",
             "task_control"
