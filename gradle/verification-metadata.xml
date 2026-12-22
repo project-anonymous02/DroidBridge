@@ -2909,7 +2909,7 @@
          <artifact name="compose-compiler-gradle-plugin-2.5.0.module">
             <sha256 value="79ac80f92e657691d9aa840ecf2e0b0182ccad9bdad1f21d823a9d6f2e3cbc0d" origin="SHA-256 from Maven Central"/>
          </artifact>
-      </component>
+      \n         <artifact name="compose-compiler-gradle-plugin-2.5.0.pom">\n            <sha256 value="ea9cea121c2fd86b5bad62b73ceef932f7eaa11971f49aa38de444a67d7ace53" origin="SHA-256 from Maven Central"/>\n         </artifact>\n      \n         <artifact name="compose-compiler-gradle-plugin-2.5.0.jar">\n            <sha256 value="a552f954c37ab24436c5890438afddad07e854131f15e1cce8cae2225d51996d" origin="SHA-256 from Maven Central"/>\n         </artifact>\n      </component>
       <component group="org.jetbrains.kotlin" name="fus-statistics-gradle-plugin" version="2.5.0">
          <artifact name="fus-statistics-gradle-plugin-2.5.0-gradle96.jar">
             <sha256 value="cdfc8554de58abe0f6cb1b9502e3defde6ec9b4ef2db0d853dbe1b4893a80813" origin="SHA-256 from Maven Central"/>
