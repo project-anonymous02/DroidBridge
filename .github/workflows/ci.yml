@@ -53,11 +53,14 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust Android targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
       - name: Install pinned cargo-ndk
         run: |
           cargo install --locked cargo-ndk --version 4.1.2
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/cargo-ndk" --version
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo ndk --version
       - uses: gradle/actions/setup-gradle@v4
       - name: Register pinned Linux AAPT2 checksum
         run: |
