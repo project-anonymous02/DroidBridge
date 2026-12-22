@@ -1791,8 +1791,10 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            8
+            9
         );
+        assert!(payload["resp_json"]["result"]["tools"].as_array().unwrap()
+            .iter().any(|tool| tool["name"] == "read"));
         assert!(payload.get("shard_token").is_none());
     }
 
