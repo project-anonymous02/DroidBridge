@@ -60,6 +60,7 @@ const fn namespace_token(tool: MotherTool) -> &'static str {
         MotherTool::Command => "command",
         MotherTool::Network => "network",
         MotherTool::Visual => "visual",
+        MotherTool::Read => "read",
         MotherTool::Android => "android",
         MotherTool::Automation => "automation",
         MotherTool::TaskControl => "task_control",

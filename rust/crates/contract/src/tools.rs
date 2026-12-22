@@ -175,7 +175,7 @@ pub struct ContextStatusInput {
 #[derive(Clone, Debug, Default, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextCatalogInput {
-    /// A tool name, such as `visual`: lists its actions with the fields each takes. Empty lists the tools.
+    /// A root tool name, such as `visual`: lists its actions and input fields. `read` is a direct tool with no actions. Empty lists all root tools.
     #[serde(default)]
     pub namespace: String,
     #[serde(default)]
@@ -2173,12 +2173,13 @@ pub enum AutomationCall {
     #[serde(rename = "run")]
     Run(AutomationRunInput),
 }
-pub const ROOT_TOOL_ORDER: [MotherTool; 8] = [
+pub const ROOT_TOOL_ORDER: [MotherTool; 9] = [
     MotherTool::Context,
     MotherTool::Filesystem,
     MotherTool::Command,
     MotherTool::Network,
     MotherTool::Visual,
+    MotherTool::Read,
     MotherTool::Android,
     MotherTool::Automation,
     MotherTool::TaskControl,

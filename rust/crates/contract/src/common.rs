@@ -10,7 +10,7 @@ macro_rules! string_enum {
 }
 pub(crate) use string_enum;
 
-string_enum!(MotherTool { Context=>"context", Filesystem=>"filesystem", Command=>"command", Network=>"network", Visual=>"visual", Android=>"android", Automation=>"automation", TaskControl=>"task_control" });
+string_enum!(MotherTool { Context=>"context", Filesystem=>"filesystem", Command=>"command", Network=>"network", Visual=>"visual", Read=>"read", Android=>"android", Automation=>"automation", TaskControl=>"task_control" });
 string_enum!(CapabilityState { Available=>"available", Unavailable=>"unavailable", Unknown=>"unknown" });
 string_enum!(RuntimeReadiness { Initializing=>"initializing", Ready=>"ready", Unavailable=>"unavailable" });
 string_enum!(RuntimeHost { ApkRuntime=>"apk_runtime", MagiskBackend=>"magisk_backend" });

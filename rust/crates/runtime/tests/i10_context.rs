@@ -121,12 +121,13 @@ async fn catalog(core: &TestCore, request_id: u64, input: Value, admission_open:
     .unwrap()
 }
 
-const ROOT_TOOLS: [&str; 8] = [
+const ROOT_TOOLS: [&str; 9] = [
     "context",
     "filesystem",
     "command",
     "network",
     "visual",
+    "read",
     "android",
     "automation",
     "task_control",
@@ -140,6 +141,7 @@ async fn i10_g03_tool_catalog_is_a_static_table_independent_of_grants() {
         json!({"namespace": "filesystem", "detail": "full"}),
         json!({"namespace": "automation"}),
         json!({"namespace": "android", "detail": "full"}),
+        json!({"namespace": "read", "detail": "full"}),
     ];
     let mut available = Vec::new();
     for (index, input) in inputs.iter().enumerate() {
@@ -184,6 +186,13 @@ async fn i10_g03_tool_catalog_is_a_static_table_independent_of_grants() {
             .iter()
             .all(|shapes| !shapes.as_array().unwrap().is_empty())
     );
+    let read = &available[4]["result"];
+    assert_eq!(read["current_namespace"], "read");
+    assert_eq!(read["actions"], json!([]));
+    assert_eq!(read["siblings"], json!([
+        "context", "filesystem", "command", "network", "visual", "android", "automation", "task_control"
+    ]));
+
     let automation = &mut available[2]["result"];
     let save = inputs(automation)[2].to_string();
     assert!(save.contains("trigger ({"), "{save}");
@@ -196,6 +205,7 @@ async fn i10_g03_tool_catalog_is_a_static_table_independent_of_grants() {
             "command",
             "network",
             "visual",
+            "read",
             "android",
             "automation",
             "task_control"
