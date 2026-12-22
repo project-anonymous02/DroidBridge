@@ -85,6 +85,12 @@
       "tool": "network"
     },
     {
+      "action": "events",
+      "automation_compatible": false,
+      "capability_requirement": "dynamic",
+      "tool": "visual"
+    },
+    {
       "action": "observe",
       "automation_compatible": false,
       "capability_requirement": "dynamic",
@@ -372,6 +378,9 @@
     ],
     "task_control.list": [
       "result.task_control.list"
+    ],
+    "visual.events": [
+      "result.visual.events"
     ],
     "visual.interact": [
       "result.visual.interact"

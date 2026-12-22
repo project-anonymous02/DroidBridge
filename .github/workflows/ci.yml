@@ -119,11 +119,8 @@ jobs:
           workspaces: rust
       - name: Regenerate contract fixtures
         run: cargo run --manifest-path rust/Cargo.toml -p contract --bin generate-contract
-      - name: Upload regenerated contract fixtures
-        uses: actions/upload-artifact@v4
-        with:
-          name: generated-contract-fixtures
-          path: tools/fixtures/contract/*.json
+      - name: Verify generated contract fixtures are committed
+        run: git diff --exit-code -- tools/fixtures/contract
       - name: Test contract and runtime crates
         run: |
           cargo test --manifest-path rust/Cargo.toml -p contract --test i1_contract

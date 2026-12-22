@@ -3922,6 +3922,22 @@
                   "properties": {
                     "action": {
                       "type": "string",
+                      "const": "events"
+                    },
+                    "input": {
+                      "$ref": "#/$defs/VisualEventsInput"
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "input"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "action": {
+                      "type": "string",
                       "const": "view"
                     },
                     "input": {
@@ -4508,6 +4524,31 @@
           "type": "string",
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         },
+        "VisualEventsInput": {
+          "type": "object",
+          "properties": {
+            "after_sequence": {
+              "description": "Return events strictly after this sequence number.",
+              "type": "integer",
+              "format": "uint64",
+              "default": 0,
+              "minimum": 0
+            },
+            "limit": {
+              "description": "Maximum events returned in one page.",
+              "type": "integer",
+              "format": "uint32",
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1
+            },
+            "stream_id": {
+              "description": "Opaque runtime-fence stream identity returned by a previous observation or event page. Omit only for a fresh cursor.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
         "VisualInteractInput": {
           "oneOf": [
             {
@@ -4772,9 +4813,9 @@
           "type": "object",
           "properties": {
             "include_image": {
-              "description": "Request a screenshot. In MCP, an available screenshot is returned as an image content block.",
+              "description": "Request a screenshot. Off by default because hierarchy is sufficient for most control tasks;\nset true when visual appearance or image-only content is needed. In MCP, an available\nscreenshot is returned as an image content block.",
               "type": "boolean",
-              "default": true
+              "default": false
             },
             "include_layout": {
               "description": "Also return layout containers that show nothing and take no input. They are left out by default.",
@@ -13474,6 +13515,118 @@
         }
       }
     },
+    "result.visual.events": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "VisualEventsResult",
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VisualEventFact"
+          }
+        },
+        "gap": {
+          "type": "boolean"
+        },
+        "latest_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "oldest_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "snapshot_required": {
+          "type": "boolean"
+        },
+        "stream_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stream_id",
+        "latest_sequence",
+        "oldest_sequence",
+        "gap",
+        "snapshot_required",
+        "events"
+      ],
+      "$defs": {
+        "UuidV4": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "VisualEventFact": {
+          "description": "Metadata-only event. It deliberately carries no frame bytes, UI text or node payload.",
+          "type": "object",
+          "properties": {
+            "correlation_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "display_generation": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "event_id": {
+              "type": "string"
+            },
+            "event_type": {
+              "type": "string"
+            },
+            "observation_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/UuidV4"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observation_version": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "occurred_at": {
+              "type": "string"
+            },
+            "scope": {
+              "type": "string"
+            },
+            "sequence": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "stream_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "event_id",
+            "stream_id",
+            "sequence",
+            "occurred_at",
+            "event_type",
+            "scope",
+            "display_generation"
+          ]
+        }
+      }
+    },
     "result.visual.interact": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "VisualInteractResult",
@@ -13856,12 +14009,31 @@
             "observation_id": {
               "$ref": "#/$defs/UuidV4"
             },
+            "observation_version": {
+              "description": "Monotonic within the same runtime session, screen and display generation.",
+              "type": "integer",
+              "format": "uint64",
+              "default": 0,
+              "minimum": 0
+            },
             "observed_at": {
               "type": "string"
             },
             "screen": {
               "description": "The screen this shows and its references act on.",
               "$ref": "#/$defs/VisualScreen"
+            },
+            "stream_id": {
+              "description": "Runtime-instance identity for event resume; changes after Runtime restart.",
+              "type": "string",
+              "default": ""
+            },
+            "stream_sequence": {
+              "description": "Sequence of the observation-created/updated event.",
+              "type": "integer",
+              "format": "uint64",
+              "default": 0,
+              "minimum": 0
             }
           },
           "additionalProperties": false,
@@ -13983,12 +14155,31 @@
         "observation_id": {
           "$ref": "#/$defs/UuidV4"
         },
+        "observation_version": {
+          "description": "Monotonic within the same runtime session, screen and display generation.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
+        },
         "observed_at": {
           "type": "string"
         },
         "screen": {
           "description": "The screen this shows and its references act on.",
           "$ref": "#/$defs/VisualScreen"
+        },
+        "stream_id": {
+          "description": "Runtime-instance identity for event resume; changes after Runtime restart.",
+          "type": "string",
+          "default": ""
+        },
+        "stream_sequence": {
+          "description": "Sequence of the observation-created/updated event.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
         }
       },
       "additionalProperties": false,
@@ -14661,12 +14852,31 @@
             "observation_id": {
               "$ref": "#/$defs/UuidV4"
             },
+            "observation_version": {
+              "description": "Monotonic within the same runtime session, screen and display generation.",
+              "type": "integer",
+              "format": "uint64",
+              "default": 0,
+              "minimum": 0
+            },
             "observed_at": {
               "type": "string"
             },
             "screen": {
               "description": "The screen this shows and its references act on.",
               "$ref": "#/$defs/VisualScreen"
+            },
+            "stream_id": {
+              "description": "Runtime-instance identity for event resume; changes after Runtime restart.",
+              "type": "string",
+              "default": ""
+            },
+            "stream_sequence": {
+              "description": "Sequence of the observation-created/updated event.",
+              "type": "integer",
+              "format": "uint64",
+              "default": 0,
+              "minimum": 0
             }
           },
           "additionalProperties": false,
@@ -15074,12 +15284,31 @@
             "observation_id": {
               "$ref": "#/$defs/UuidV4"
             },
+            "observation_version": {
+              "description": "Monotonic within the same runtime session, screen and display generation.",
+              "type": "integer",
+              "format": "uint64",
+              "default": 0,
+              "minimum": 0
+            },
             "observed_at": {
               "type": "string"
             },
             "screen": {
               "description": "The screen this shows and its references act on.",
               "$ref": "#/$defs/VisualScreen"
+            },
+            "stream_id": {
+              "description": "Runtime-instance identity for event resume; changes after Runtime restart.",
+              "type": "string",
+              "default": ""
+            },
+            "stream_sequence": {
+              "description": "Sequence of the observation-created/updated event.",
+              "type": "integer",
+              "format": "uint64",
+              "default": 0,
+              "minimum": 0
             }
           },
           "additionalProperties": false,

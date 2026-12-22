@@ -58,6 +58,10 @@
     },
     {
       "maximum_escaped_terminal_bytes": 262144,
+      "operation": "visual.events"
+    },
+    {
+      "maximum_escaped_terminal_bytes": 262144,
       "operation": "visual.observe"
     },
     {

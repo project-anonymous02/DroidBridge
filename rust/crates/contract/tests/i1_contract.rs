@@ -182,6 +182,15 @@ fn i1_g02_catalog_fields_defaults_bounds_and_internal_schemas_are_serializable()
             .is_some()
     );
     assert!(schema["schemas"].get("result.visual.events").is_some());
+    let public_request = &schema["schemas"]["public_request"];
+    assert!(public_request["$defs"].get("VisualEventsInput").is_some());
+    let visual_payload = public_request["$defs"]["PublicPayload"]["oneOf"]
+        .as_array().unwrap().iter()
+        .find(|variant| variant.pointer("/properties/tool/const") == Some(&json!("visual")))
+        .expect("visual tool payload schema is generated");
+    assert!(visual_payload["oneOf"].as_array().unwrap().iter().any(|variant| {
+        variant.pointer("/properties/action/const") == Some(&json!("events"))
+    }), "visual.events must exist in the published contract schema");
     assert!(schema["schemas"].get("result.visual.observe").is_some());
     assert!(metadata["result_schema_bindings"].get("visual.events").is_some());
     assert!(ACTION_SPECS.iter().any(|spec| spec.tool == "visual" && spec.action == "events"));
