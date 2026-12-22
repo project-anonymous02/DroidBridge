@@ -3054,5 +3054,21 @@
             <sha256 value="6e26d0b4173693c83e7caa2680fd987141c77124faf98f61e42306e5f3df1c38" origin="SHA-256 from Maven Central"/>
          </artifact>
       </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-bom" version="2.5.0">
+         <artifact name="kotlin-bom-2.5.0.pom">
+            <sha256 value="5adeeae2beb35a3bc7133c470b7818a69e2df830798a510b6d786e1626aff552" origin="SHA-256 from Maven Central"/>
+         </artifact>
+      </component>
+      <component group="org.jetbrains.kotlin" name="kotlin-stdlib" version="2.5.0">
+         <artifact name="kotlin-stdlib-2.5.0.module">
+            <sha256 value="cd3c4dba3b806257e8fb6b7fe0e1ad4ec936bb81efe2ea9ae960810a070cb5f8" origin="SHA-256 from Maven Central"/>
+         </artifact>
+         <artifact name="kotlin-stdlib-2.5.0.jar">
+            <sha256 value="6163cdd7e635d01bf9f0329f9b4e7f67bb46454497c235e82d129fee470183a7" origin="SHA-256 from Maven Central"/>
+         </artifact>
+         <artifact name="kotlin-stdlib-2.5.0.pom">
+            <sha256 value="973b92508b62cc1571f5aad582a8e1c0702b7fc327ff06c40ba488e0272cb292" origin="SHA-256 from Maven Central"/>
+         </artifact>
+      </component>
    </components>
 </verification-metadata>
