@@ -2549,3 +2549,56 @@ async fn i8_fs_g04_bridge_port_serves_an_admitted_content_read_through_the_rust_
     assert_eq!(result.total_size, Some(6));
     assert!(result.truncated);
 }
+
+/// A UTF-8 page ends at a character boundary, even when max_bytes cuts through a code point.
+#[test]
+fn i8_fs_text_pages_never_split_utf8_characters() {
+    let fixture = Fixture::new("utf8-pages");
+    let kernel = FilesystemKernel::new(FakeArtifacts::default());
+    let text = "a\u{4f60}\u{597d}\u{1f600}".repeat(9_000);
+    fs::write(fixture.root.join("text"), &text).unwrap();
+    let read = |offset, max_bytes| {
+        kernel.read(FilesystemReadInput {
+            source: ReadSource::Target { target: fixture.target("text") },
+            offset,
+            max_bytes,
+            encoding: DataEncoding::Utf8,
+        })
+    };
+    let (mut offset, mut pages) = (0, String::new());
+    loop {
+        let page = read(offset, 65_536).unwrap();
+        pages.push_str(page.data.as_deref().unwrap());
+        offset += page.returned_bytes;
+        if !page.truncated { break; }
+    }
+    assert_eq!(pages, text);
+    assert_eq!(read(1, 2).unwrap_err().code, contract::ErrorCode::InvalidArgument);
+    assert_eq!(read(2, 2).unwrap_err().code, contract::ErrorCode::InvalidArgument);
+}
+
+#[test]
+fn i8_fs_read_accepts_command_stdout_and_stderr_artifact_refs() {
+    let artifacts = FakeArtifacts::default();
+    let kernel = FilesystemKernel::new(artifacts.clone());
+    let execution_id = UuidV4::parse("10000000-0000-4000-8000-000000000077").unwrap();
+    let output = artifacts
+        .publish_for_execution(&execution_id, "stdout", "\u{4f60}".repeat(30_000).as_bytes())
+        .unwrap();
+    let page = kernel.read(FilesystemReadInput {
+        source: ReadSource::DataRef { data_ref: output.artifact_ref },
+        offset: 0,
+        max_bytes: 65_536,
+        encoding: DataEncoding::Utf8,
+    }).unwrap();
+    assert_eq!(page.data.unwrap(), "\u{4f60}".repeat(21_845));
+    assert_eq!(page.returned_bytes, 65_535);
+    assert!(page.truncated);
+    let image = "dbref:image:10000000-0000-4000-8000-000000000001".to_owned();
+    assert_eq!(kernel.read(FilesystemReadInput {
+        source: ReadSource::DataRef { data_ref: image },
+        offset: 0,
+        max_bytes: 65_536,
+        encoding: DataEncoding::Utf8,
+    }).unwrap_err().code, contract::ErrorCode::InvalidArgument);
+}
