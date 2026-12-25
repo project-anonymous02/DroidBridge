@@ -61,6 +61,20 @@ const STEP_PATIENCE: Duration = Duration::from_secs(2);
 const LABEL_PATIENCE: Duration = Duration::from_secs(5);
 const STEP_RETRY: Duration = Duration::from_millis(200);
 const SEQUENCE_BUDGET: Duration = Duration::from_secs(40);
+/// A browser may expose its WebView before it has listed the page's text and controls.
+const PAGE_PATIENCE: Duration = Duration::from_millis(1_500);
+const PAGE_RETRY: Duration = Duration::from_millis(250);
+pub(super) const PAGE_UNREAD: &str = "The web page in front has not listed its text and controls, so `nodes` lacks them. If it is still loading, observe again shortly; if it stays so, use a screenshot.";
+const NO_READER_GUIDANCE: &str = concat!(
+    "DroidBridge has no permission to read this screen, so its controls are missing and taps, ",
+    "swipes and other gestures are refused. Ask the user to turn on DroidBridge's accessibility ",
+    "service in Android settings, or to start Shizuku and authorize DroidBridge in it. Then ",
+    "observe again."
+);
+const CONTROLS_UNREAD_GUIDANCE: &str = concat!(
+    "The controls of this screen could not be read, so taps, swipes and other gestures on it ",
+    "are refused; a screenshot still shows it. Observe again. If it stays so, tell the user."
+);
 pub const VISUAL_OBSERVATION_TTL_MS: u64 = 300_000;
 /// No node refs were wanted; no node refs exist although nodes were wanted.
 const NODE_REFS_NOT_REQUESTED: &str = "NODES_NOT_REQUESTED";
@@ -1404,6 +1418,7 @@ where
         .reserve(observation_id.clone(), envelope.admitted_at_ms)
         .map_err(verified_failure)?;
     let mut published_image_ref = None;
+    let mut unread = None;
     let result = (|| {
         let display = main_display(primitives, current, execution, claim)?;
         let mut record = VisualObservationRecord {
@@ -1527,6 +1542,7 @@ where
             })?;
             source.validate().map_err(verified_failure)?;
             if let Some(reason) = &source.unavailable_reason {
+                unread = Some(NO_READER_GUIDANCE);
                 if input.include_nodes {
                     result.nodes_unavailable_reason = Some(reason.clone());
                 }
@@ -1537,17 +1553,25 @@ where
                     }
                 } else {
                     let source_execution = execution_for_source(execution, source_executor);
-                    let hierarchy_started = Instant::now();
-                    let hierarchy_result = primitives.observe_hierarchy(
-                        &source_execution,
-                        &display,
-                        &observation_id,
-                        VISUAL_MAX_NODES,
-                        claim,
-                    );
-                    visual_timing("observe.hierarchy_total", hierarchy_started);
-                    match hierarchy_result {
-                        Ok(hierarchy) => {
+                    let read = || {
+                        let hierarchy_started = Instant::now();
+                        let hierarchy = primitives.observe_hierarchy(
+                            &source_execution,
+                            &display,
+                            &observation_id,
+                            VISUAL_MAX_NODES,
+                            claim,
+                        );
+                        visual_timing("observe.hierarchy_total", hierarchy_started);
+                        hierarchy
+                    };
+                    match read_with_page(claim, read, |hierarchy| {
+                        page_unread(&hierarchy.nodes, &display.display)
+                    }) {
+                        Ok((hierarchy, page_still_unread)) => {
+                            if page_still_unread && input.include_nodes {
+                                unread = Some(PAGE_UNREAD);
+                            }
                             if let Err(error) =
                                 validate_hierarchy(&hierarchy, &display, source_executor.provider)
                             {
@@ -1581,6 +1605,7 @@ where
                             }
                         }
                         Err(failure) if failure.cleanup_verified => {
+                            unread = Some(CONTROLS_UNREAD_GUIDANCE);
                             if input.include_nodes {
                                 result.nodes_unavailable_reason =
                                     Some(error_code_token(failure.error.code));
@@ -1598,6 +1623,9 @@ where
             && !cache.second_screen_unsupported
         {
             result.notice = Some(second_screen::MISSING.to_owned());
+        }
+        if let Some(unread) = unread {
+            result.notice = Some(unread.to_owned());
         }
         let (version, sequence) = cache
             .complete_versioned(
@@ -2526,6 +2554,71 @@ fn visible(bounds: &NodeBounds, width: u32, height: u32) -> bool {
     let right = bounds.right.min(width);
     let bottom = bounds.bottom.min(height);
     left < right && top < bottom
+}
+
+/// Whether a node contains text, a description, or something a user can operate.
+fn says_or_does(node: &VisualNode) -> bool {
+    let shown = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.trim().is_empty());
+    [
+        node.clickable,
+        node.long_clickable,
+        node.checkable,
+        node.scrollable,
+        node.editable,
+        node.focused,
+    ]
+    .contains(&Some(true))
+        || shown(&node.text)
+        || shown(&node.content_description)
+}
+
+/// A large WebView with no readable descendants is usually a page that has not finished listing.
+pub(super) fn page_unread(nodes: &[VisualNode], display: &DisplayGeometry) -> bool {
+    let is_page = |node: &VisualNode| {
+        node.class_name
+            .as_deref()
+            .is_some_and(|name| name.ends_with(".WebView"))
+    };
+    let area = |bounds: &NodeBounds| {
+        let width = (i64::from(bounds.right) - i64::from(bounds.left)).max(0);
+        let height = (i64::from(bounds.bottom) - i64::from(bounds.top)).max(0);
+        width.saturating_mul(height)
+    };
+    let inside = |inner: &NodeBounds, outer: &NodeBounds| {
+        inner.left >= outer.left
+            && inner.top >= outer.top
+            && inner.right <= outer.right
+            && inner.bottom <= outer.bottom
+    };
+    nodes.iter().enumerate().any(|(index, page)| {
+        is_page(page)
+            && visible(&page.bounds, display.width, display.height)
+            && area(&page.bounds).saturating_mul(2)
+                > i64::from(display.width).saturating_mul(i64::from(display.height))
+            && !nodes[index + 1..].iter().any(|node| {
+                !is_page(node) && says_or_does(node) && inside(&node.bounds, &page.bounds)
+            })
+    })
+}
+
+/// Re-reads briefly while a WebView is present but has not listed its contents yet.
+pub(super) fn read_with_page<T>(
+    claim: &LocalExecutionClaim,
+    mut read: impl FnMut() -> Result<T, ExecutionFailure>,
+    unread: impl Fn(&T) -> bool,
+) -> Result<(T, bool), ExecutionFailure> {
+    let mut waiting_since = None;
+    loop {
+        let screen = read()?;
+        let still_unread = unread(&screen);
+        if !still_unread
+            || waiting_since.get_or_insert_with(Instant::now).elapsed() >= PAGE_PATIENCE
+        {
+            return Ok((screen, still_unread));
+        }
+        std::thread::sleep(PAGE_RETRY);
+        claim.checkpoint().map_err(verified_failure)?;
+    }
 }
 
 /// The nodes an observation returns, and whether `max_nodes` left any out. Layout containers show
