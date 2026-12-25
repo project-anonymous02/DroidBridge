@@ -1,0 +1,40 @@
+name: Apply DroidBridge release backport
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98.0'
+      - name: Apply the targeted patch
+        run: |
+          git apply tools/droidbridge-0.9.4-backport.patch
+          git diff --check
+      - name: Verify Rust filesystem regressions
+        run: cargo test -p runtime --test i8_fs
+      - name: Verify Android Kotlin compilation
+        run: bash gradlew :standalone:compileDebugKotlin --no-daemon
+      - name: Commit verified changes and remove temporary workflow
+        run: |
+          git config user.name "project-anonymous02"
+          git config user.email "beritasatuprime@gmail.com"
+          git rm tools/droidbridge-0.9.4-backport.patch .github/workflows/apply-droidbridge-backport.yml
+          git add rust/crates/app_native/src/mcp_listener.rs rust/crates/runtime/src/filesystem.rs rust/crates/runtime/tests/i8_fs.rs standalone/src/main/java/com/droidbridge/standalone/runtimehost/McpHostBridge.kt
+          git commit -m "fix: preserve screen read errors and UTF-8 pages"
+          git push origin HEAD:main
