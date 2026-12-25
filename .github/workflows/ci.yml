@@ -131,3 +131,4 @@ jobs:
           cargo test --manifest-path rust/Cargo.toml -p contract --test i1_contract
           cargo test --manifest-path rust/Cargo.toml -p runtime --lib
           cargo test --manifest-path rust/Cargo.toml -p runtime --test i8_vis
+          cargo test --manifest-path rust/Cargo.toml -p runtime --test i10_mcp
