@@ -19,6 +19,8 @@ pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
 pub const MCP_LEGACY_PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 pub const MCP_BODY_LIMIT_BYTES: usize = 262_144;
 pub const MCP_RESPONSE_LIMIT_BYTES: usize = 12_000_000;
+/// Resource descriptors are read off the async executor and kept below the inline response budget.
+pub const MCP_RESOURCE_READ_LIMIT_BYTES: usize = 8 * 1_024 * 1_024;
 pub const MCP_STABLE_PORT: u16 = 8765;
 pub const MCP_DEBUG_PORT: u16 = 18765;
 /// The root edition listens on its own ports, so both editions can serve on one phone.
@@ -1493,27 +1495,34 @@ impl<H: McpHost> McpFacade<H> {
         if reply.payload.get("error").and_then(Value::as_str) == Some("not_found") {
             return invalid_params(id, field_detail("params.uri", "no such resource"));
         }
-        let (Some(kind), Some(size), Some(mut descriptor)) = (
+        let (Some(kind), Some(size), Some(descriptor)) = (
             reply.payload.get("kind").and_then(Value::as_str),
             reply.payload.get("size").and_then(Value::as_u64),
             reply.descriptor,
         ) else {
             return internal_error(id);
         };
-        if reply.payload.get("uri").and_then(Value::as_str) != Some(uri) {
-            return internal_error(id);
-        }
-        let mut bytes = Vec::new();
-        if descriptor
-            .by_ref()
-            .take(size.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .is_err()
-            || bytes.len() as u64 != size
+        if reply.payload.get("uri").and_then(Value::as_str) != Some(uri)
+            || size > MCP_RESOURCE_READ_LIMIT_BYTES as u64
         {
             return internal_error(id);
         }
-        drop(descriptor);
+        // Descriptor reads can block (pipe-backed Runtime artifacts included). Keep that work
+        // off Tokio's async executor, matching the dedicated live-screen read path above.
+        let bytes = match tokio::task::spawn_blocking(move || {
+            let mut descriptor = descriptor;
+            let mut bytes = Vec::with_capacity(size as usize);
+            descriptor
+                .by_ref()
+                .take(size.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .map(|_| bytes)
+        })
+        .await
+        {
+            Ok(Ok(bytes)) if bytes.len() as u64 == size => bytes,
+            _ => return internal_error(id),
+        };
         let mime = reply.payload.get("mime").and_then(Value::as_str);
         let contents = match kind {
             "stdout" | "stderr" | "data" => match String::from_utf8(bytes) {
