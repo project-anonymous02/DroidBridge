@@ -254,6 +254,48 @@ impl McpHost for KotlinMcpHost {
     }
 }
 
+/// Decodes a failure returned by the Kotlin screen-reader bridge without disguising it as a
+/// missing Runtime host. Kept outside the Android-only JNI module so it can be regression-tested.
+fn screen_read_bridge_error(payload: &Value) -> Option<DomainError> {
+    let failure = payload.get("_mcp_read_error")?;
+    let code = failure
+        .get("code")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<ErrorCode>(value).ok())
+        .unwrap_or(ErrorCode::InternalError);
+    let reason = failure
+        .get("reason")
+        .and_then(Value::as_str)
+        .filter(|reason| !reason.trim().is_empty())
+        .unwrap_or("screen read failed in the Runtime host");
+    Some(DomainError::new(code, reason))
+}
+
+#[cfg(test)]
+mod screen_read_bridge_error_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_runtime_permission_failure_instead_of_reporting_missing_host() {
+        let payload = json!({
+            "_mcp_read_error": {
+                "code": "PERMISSION_DENIED",
+                "reason": "screen capture permission was not granted"
+            }
+        });
+        let error = screen_read_bridge_error(&payload).expect("bridge error must be decoded");
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+        assert_eq!(error.reason, "screen capture permission was not granted");
+    }
+
+    #[test]
+    fn unknown_bridge_error_codes_fail_closed_as_internal_errors() {
+        let payload = json!({"_mcp_read_error": {"code": "NOT_A_REAL_CODE", "reason": "x"}});
+        let error = screen_read_bridge_error(&payload).expect("bridge error must be decoded");
+        assert_eq!(error.code, ErrorCode::InternalError);
+    }
+}
+
 #[cfg(target_os = "android")]
 mod bridge {
     use super::*;
@@ -390,6 +432,9 @@ mod bridge {
         let payload = payload.ok_or_else(unavailable)?;
         let payload: Value = serde_json::from_slice(&payload)
             .map_err(|_| DomainError::new(ErrorCode::IoError, "MCP screen read metadata is invalid"))?;
+        if let Some(error) = screen_read_bridge_error(&payload) {
+            return Err(error);
+        }
         let descriptor = descriptor.ok_or_else(unavailable)?;
         Ok(McpScreenReadReply { payload, descriptor })
     }
