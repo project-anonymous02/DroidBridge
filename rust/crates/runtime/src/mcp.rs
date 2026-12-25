@@ -818,7 +818,21 @@ impl<H: McpHost> McpFacade<H> {
             }
         };
         let payload = reply.payload;
-        let expected_size = payload.get("size").and_then(Value::as_u64);
+        let Some(expected_size) = payload
+            .get("size")
+            .and_then(Value::as_u64)
+            .filter(|size| *size > 0 && *size <= 8 * 1_024 * 1_024)
+        else {
+            return self.call_failure(
+                id,
+                "read",
+                ErrorCode::IoError,
+                "live image size metadata is missing or exceeds the 8 MiB limit",
+                false,
+                &request_id,
+                CallStage::Failed,
+            );
+        };
         if payload.get("mime").and_then(Value::as_str).is_some_and(|mime| mime != "image/jpeg") {
             return self.call_failure(
                 id,
@@ -832,9 +846,8 @@ impl<H: McpHost> McpFacade<H> {
         }
         let bytes = match tokio::task::spawn_blocking(move || {
             let mut descriptor = reply.descriptor;
-            let mut bytes = Vec::new();
-            descriptor.by_ref().take((8 * 1_024 * 1_024 + 1) as u64)
-                .read_to_end(&mut bytes).map(|_| bytes)
+            let mut bytes = vec![0; expected_size as usize];
+            descriptor.read_exact(&mut bytes).map(|_| bytes)
         }).await {
             Ok(Ok(bytes)) => bytes,
             _ => {
@@ -849,9 +862,7 @@ impl<H: McpHost> McpFacade<H> {
                 );
             }
         };
-        if bytes.is_empty() || bytes.len() > 8 * 1_024 * 1_024
-            || expected_size.is_some_and(|size| size != bytes.len() as u64)
-        {
+        if bytes.is_empty() {
             return self.call_failure(
                 id,
                 "read",
@@ -1507,20 +1518,15 @@ impl<H: McpHost> McpFacade<H> {
         {
             return internal_error(id);
         }
-        // Descriptor reads can block (pipe-backed Runtime artifacts included). Keep that work
-        // off Tokio's async executor, matching the dedicated live-screen read path above.
+        // Descriptor reads can block (pipe-backed Runtime artifacts included). Read exactly
+        // the host-declared byte count off Tokio's executor; do not wait for pipe EOF/extra bytes.
         let bytes = match tokio::task::spawn_blocking(move || {
-            let mut descriptor = descriptor;
-            let mut bytes = Vec::with_capacity(size as usize);
-            descriptor
-                .by_ref()
-                .take(size.saturating_add(1))
-                .read_to_end(&mut bytes)
-                .map(|_| bytes)
+            let mut bytes = vec![0; size as usize];
+            descriptor.read_exact(&mut bytes).map(|_| bytes)
         })
         .await
         {
-            Ok(Ok(bytes)) if bytes.len() as u64 == size => bytes,
+            Ok(Ok(bytes)) => bytes,
             _ => return internal_error(id),
         };
         let mime = reply.payload.get("mime").and_then(Value::as_str);
