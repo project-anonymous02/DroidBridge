@@ -3255,10 +3255,11 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
                 (Box::new(file), regular_size(&metadata))
             }
             ReadSource::DataRef { data_ref } => {
-                if !data_ref.starts_with("dbref:data:") {
-                    return Err(DomainError::invalid(
-                        "filesystem.read data_ref is not a data artifact",
-                    ));
+                if !["data", "stdout", "stderr"]
+                    .iter()
+                    .any(|kind| data_ref.starts_with(&format!("dbref:{kind}:")))
+                {
+                    return Err(DomainError::invalid(READ_REF_KIND));
                 }
                 let bytes = self.artifacts.open(data_ref)?;
                 let size = bytes.len() as u64;
@@ -3315,6 +3316,13 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
             .map_err(fs_error)?;
         let has_more_bytes = selected.len() > capacity;
         selected.truncate(capacity);
+        if input.encoding == DataEncoding::Utf8 && has_more_bytes {
+            // Leave a partial multi-byte character for the next page.
+            selected.truncate(whole_characters(&selected));
+            if selected.is_empty() {
+                return Err(DomainError::invalid(READ_BELOW_CHARACTER));
+            }
+        }
         let returned_bytes = selected.len() as u64;
         let truncated = has_more_bytes
             || total_size.is_some_and(|size| {
@@ -3325,7 +3333,11 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
             });
         let sha256 = (input.offset == 0 && !truncated).then(|| sha256(&selected));
         let encoded = match input.encoding {
-            DataEncoding::Utf8 => std::str::from_utf8(&selected).map(str::to_owned).ok(),
+            DataEncoding::Utf8 => Some(
+                std::str::from_utf8(&selected)
+                    .map_err(|_| DomainError::invalid(READ_NOT_TEXT))?
+                    .to_owned(),
+            ),
             DataEncoding::Base64 => Some(BASE64.encode(&selected)),
         };
         let inline = encoded.filter(|data| inline_result_fits(data, returned_bytes, total_size));
@@ -4024,6 +4036,20 @@ fn modified_at(metadata: &fs::Metadata) -> Option<String> {
     let timestamp: chrono::DateTime<chrono::Utc> =
         chrono::DateTime::from(metadata.modified().ok()?);
     Some(timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+const READ_REF_KIND: &str =
+    "filesystem.read takes a data_ref, stdout_ref or stderr_ref that a result gave";
+const READ_NOT_TEXT: &str = "the bytes from this offset are not UTF-8 text; read them with encoding=base64, or, if the source is text, use the previous offset plus its returned_bytes";
+const READ_BELOW_CHARACTER: &str =
+    "max_bytes is smaller than the character at this offset; use at least 4";
+
+/// Number of leading bytes that end on a UTF-8 character boundary.
+pub(crate) fn whole_characters(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        _ => bytes.len(),
+    }
 }
 
 fn inline_result_fits(data: &str, returned_bytes: u64, total_size: Option<u64>) -> bool {
