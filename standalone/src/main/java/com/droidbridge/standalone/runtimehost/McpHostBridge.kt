@@ -96,13 +96,37 @@ internal object McpHostBridge {
     }
 
     @JvmStatic
-    fun queryArtifacts(query: ByteArray, descriptor: IntArray): ByteArray? =
-        runCatching {
-            val controller = host.get() ?: return null
+    fun queryArtifacts(query: ByteArray, descriptor: IntArray): ByteArray? {
+        return try {
+            require(descriptor.size == 1 && descriptor[0] == -1)
+            val controller = host.get()
+                ?: throw AndroidExecutionException(
+                    "CAPABILITY_UNAVAILABLE",
+                    "no Runtime host is installed in this process",
+                )
             controller.queryArtifacts(query).use { reply ->
-                // Detached last, so any earlier failure still closes the descriptor with the reply.
+                // Detach only after the query and descriptor have both been validated.
                 descriptor[0] = reply.descriptor?.detachFd() ?: -1
                 reply.payload
             }
-        }.getOrNull()
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            if (descriptor.size == 1) descriptor[0] = -1
+            val execution = failure as? AndroidExecutionException
+            val code = execution?.code ?: (failure as? RuntimeStartException)?.code
+                ?: when (failure) {
+                    is SecurityException -> "PERMISSION_DENIED"
+                    is IllegalArgumentException -> "INVALID_ARGUMENT"
+                    else -> "IO_ERROR"
+                }
+            val reason = execution?.reason
+                ?: failure.message
+                ?: "artifact query failed without a reason"
+            JSONObject()
+                .put("_mcp_artifact_error", JSONObject().put("code", code).put("reason", reason))
+                .toString()
+                .encodeToByteArray()
+        }
+    }
 }

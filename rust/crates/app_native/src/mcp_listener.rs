@@ -271,6 +271,22 @@ fn screen_read_bridge_error(payload: &Value) -> Option<DomainError> {
     Some(DomainError::new(code, reason))
 }
 
+/// Decodes an artifact-query bridge failure instead of disguising it as a missing host.
+fn artifact_query_bridge_error(payload: &Value) -> Option<DomainError> {
+    let failure = payload.get("_mcp_artifact_error")?;
+    let code = failure
+        .get("code")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<ErrorCode>(value).ok())
+        .unwrap_or(ErrorCode::InternalError);
+    let reason = failure
+        .get("reason")
+        .and_then(Value::as_str)
+        .filter(|reason| !reason.trim().is_empty())
+        .unwrap_or("artifact query failed in the Runtime host");
+    Some(DomainError::new(code, reason))
+}
+
 #[cfg(test)]
 mod screen_read_bridge_error_tests {
     use super::*;
@@ -292,6 +308,31 @@ mod screen_read_bridge_error_tests {
     fn unknown_bridge_error_codes_fail_closed_as_internal_errors() {
         let payload = json!({"_mcp_read_error": {"code": "NOT_A_REAL_CODE", "reason": "x"}});
         let error = screen_read_bridge_error(&payload).expect("bridge error must be decoded");
+        assert_eq!(error.code, ErrorCode::InternalError);
+    }
+}
+
+#[cfg(test)]
+mod artifact_query_bridge_error_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_runtime_artifact_query_failure_details() {
+        let payload = json!({
+            "_mcp_artifact_error": {
+                "code": "PERMISSION_DENIED",
+                "reason": "artifact provider permission was denied"
+            }
+        });
+        let error = artifact_query_bridge_error(&payload).expect("bridge error must be decoded");
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+        assert_eq!(error.reason, "artifact provider permission was denied");
+    }
+
+    #[test]
+    fn unknown_artifact_bridge_error_codes_fail_closed() {
+        let payload = json!({"_mcp_artifact_error": {"code": "UNKNOWN", "reason": "x"}});
+        let error = artifact_query_bridge_error(&payload).expect("bridge error must be decoded");
         assert_eq!(error.code, ErrorCode::InternalError);
     }
 }
@@ -389,12 +430,13 @@ mod bridge {
             )
             .map_err(|_| DomainError::new(ErrorCode::IoError, "MCP host bridge failed"))?;
         let payload = payload.ok_or_else(unavailable)?;
-        Ok(McpArtifactReply {
-            payload: serde_json::from_slice(&payload).map_err(|_| {
-                DomainError::new(ErrorCode::IoError, "artifact query reply is not JSON")
-            })?,
-            descriptor,
-        })
+        let payload: Value = serde_json::from_slice(&payload).map_err(|_| {
+            DomainError::new(ErrorCode::IoError, "artifact query reply is not JSON")
+        })?;
+        if let Some(error) = artifact_query_bridge_error(&payload) {
+            return Err(error);
+        }
+        Ok(McpArtifactReply { payload, descriptor })
     }
 
     pub(super) fn read_screen(screen: &str) -> Result<McpScreenReadReply, DomainError> {

@@ -1409,7 +1409,9 @@ impl<H: McpHost> McpFacade<H> {
             .await
         {
             Ok(reply) => reply,
-            Err(_) => return internal_error(id),
+            Err(error) => {
+                return self.tool_failure(id, "resources.list", error.code, &error.reason);
+            }
         };
         if reply.payload.get("error").and_then(Value::as_str) == Some("invalid_cursor") {
             return invalid_params(id, field_detail("params.cursor", "no such page"));
@@ -1484,7 +1486,9 @@ impl<H: McpHost> McpFacade<H> {
             .await
         {
             Ok(reply) => reply,
-            Err(_) => return internal_error(id),
+            Err(error) => {
+                return self.tool_failure(id, "resources.read", error.code, &error.reason);
+            }
         };
         if reply.payload.get("error").and_then(Value::as_str) == Some("not_found") {
             return invalid_params(id, field_detail("params.uri", "no such resource"));
