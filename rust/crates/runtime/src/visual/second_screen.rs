@@ -667,14 +667,20 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
     input: &VisualObserveInput,
 ) -> Result<serde_json::Value, ExecutionFailure> {
     let observation_id = execution.execution_id.clone();
-    let (facts, image) = ask(
-        primitives,
-        execution,
+    let request = SecondScreenRequest::Observe {
+        include_image: input.include_image,
+        max_nodes: VISUAL_MAX_NODES,
+        settle: true,
+    };
+    let ((facts, image), page_still_unread) = super::read_with_page(
         claim,
-        &SecondScreenRequest::Observe {
-            include_image: input.include_image,
-            max_nodes: VISUAL_MAX_NODES,
-            settle: true,
+        || ask(primitives, execution, claim, &request),
+        |(facts, _)| {
+            facts
+                .nodes
+                .as_deref()
+                .zip(facts.display.as_ref())
+                .is_some_and(|(nodes, display)| super::page_unread(nodes, display))
         },
     )?;
     let display = snapshot(&facts)?;
@@ -768,6 +774,12 @@ pub(super) fn observe<A: ArtifactPort, P: VisualPrimitivePort>(
             UNWATCHED_WITHOUT_NOTICE
         };
         result.notice = Some(notice.to_owned());
+    }
+    if page_still_unread && input.include_nodes {
+        result.notice = Some(match result.notice.take() {
+            Some(notice) => format!("{} {notice}", super::PAGE_UNREAD),
+            None => super::PAGE_UNREAD.to_owned(),
+        });
     }
     cache
         .reserve(observation_id, envelope.admitted_at_ms)
