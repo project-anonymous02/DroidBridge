@@ -19,8 +19,8 @@ pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
 pub const MCP_LEGACY_PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 pub const MCP_BODY_LIMIT_BYTES: usize = 262_144;
 pub const MCP_RESPONSE_LIMIT_BYTES: usize = 12_000_000;
-/// Resource descriptors are read off the async executor and kept below the inline response budget.
-pub const MCP_RESOURCE_READ_LIMIT_BYTES: usize = 8 * 1_024 * 1_024;
+/// Resource descriptors are read off the async executor and bounded to the inline response budget.
+pub const MCP_RESOURCE_READ_LIMIT_BYTES: usize = MCP_RESPONSE_LIMIT_BYTES;
 pub const MCP_STABLE_PORT: u16 = 8765;
 pub const MCP_DEBUG_PORT: u16 = 18765;
 /// The root edition listens on its own ports, so both editions can serve on one phone.
