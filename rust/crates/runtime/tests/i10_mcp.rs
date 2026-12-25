@@ -1180,7 +1180,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
 
     // Reject oversized metadata before allocating or reading an unbounded descriptor.
     host.queue_query(
-        json!({"uri": text_uri, "kind": "stdout", "size": 8 * 1_024 * 1_024 + 1}),
+        json!({"uri": text_uri, "kind": "stdout", "size": 12_000_000 + 1}),
         Some(b""),
     );
     assert_eq!(
