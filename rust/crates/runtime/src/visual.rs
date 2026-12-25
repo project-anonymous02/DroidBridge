@@ -3706,3 +3706,80 @@ mod observation_sync_tests {
         assert_eq!(page.events.len(), 100);
     }
 }
+
+#[cfg(test)]
+mod page_readiness_tests {
+    use super::*;
+
+    fn node(class_name: &str, bounds: NodeBounds, text: Option<&str>) -> VisualNode {
+        VisualNode {
+            node_ref: None,
+            text: text.map(str::to_owned),
+            content_description: None,
+            resource_id: None,
+            class_name: Some(class_name.to_owned()),
+            package_name: None,
+            bounds,
+            checkable: None,
+            checked: None,
+            clickable: None,
+            enabled: None,
+            focusable: None,
+            focused: None,
+            scrollable: None,
+            long_clickable: None,
+            password: None,
+            selected: None,
+            editable: None,
+        }
+    }
+
+    fn display() -> DisplayGeometry {
+        DisplayGeometry {
+            width: 1_080,
+            height: 2_400,
+            rotation: 0,
+            density_dpi: Some(420),
+        }
+    }
+
+    #[test]
+    fn large_empty_webview_is_treated_as_not_yet_readable() {
+        let page = node(
+            "android.webkit.WebView",
+            NodeBounds { left: 0, top: 200, right: 1_080, bottom: 2_300 },
+            None,
+        );
+        let overlay = node(
+            "android.widget.FrameLayout",
+            NodeBounds { left: 0, top: 200, right: 1_080, bottom: 2_300 },
+            None,
+        );
+        assert!(page_unread(&[page, overlay], &display()));
+    }
+
+    #[test]
+    fn readable_webview_descendant_means_page_is_ready() {
+        let page = node(
+            "android.webkit.WebView",
+            NodeBounds { left: 0, top: 200, right: 1_080, bottom: 2_300 },
+            None,
+        );
+        let story = node(
+            "android.widget.TextView",
+            NodeBounds { left: 0, top: 400, right: 1_080, bottom: 500 },
+            Some("Story"),
+        );
+        assert!(!page_unread(&[page, story], &display()));
+    }
+
+    #[test]
+    fn small_webview_does_not_trigger_a_retry() {
+        let page = node(
+            "android.webkit.WebView",
+            NodeBounds { left: 0, top: 0, right: 200, bottom: 200 },
+            None,
+        );
+        assert!(!page_unread(&[page], &display()));
+    }
+}
