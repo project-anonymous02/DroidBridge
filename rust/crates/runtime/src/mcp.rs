@@ -1506,7 +1506,7 @@ impl<H: McpHost> McpFacade<H> {
         if reply.payload.get("error").and_then(Value::as_str) == Some("not_found") {
             return invalid_params(id, field_detail("params.uri", "no such resource"));
         }
-        let (Some(kind), Some(size), Some(descriptor)) = (
+        let (Some(kind), Some(size), Some(mut descriptor)) = (
             reply.payload.get("kind").and_then(Value::as_str),
             reply.payload.get("size").and_then(Value::as_u64),
             reply.descriptor,
