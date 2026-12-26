@@ -1,10 +1,12 @@
 use contract::ErrorCode;
-use std::{borrow::Cow, fmt};
+use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DomainError {
     pub code: ErrorCode,
-    pub reason: Cow<'static, str>,
+    pub reason: &'static str,
+    /// A message received across the Kotlin/Runtime bridge, when it is not a static literal.
+    pub dynamic_reason: Option<String>,
     /// The operating-system error number behind this failure, when one was observed.
     pub os_error: Option<i32>,
     /// The step the peer that reported this failure names, when the failure crossed a process.
@@ -21,17 +23,35 @@ pub struct Transfer {
 }
 
 impl DomainError {
-    pub fn new(code: ErrorCode, reason: impl Into<Cow<'static, str>>) -> Self {
+    pub const fn new(code: ErrorCode, reason: &'static str) -> Self {
         Self {
             code,
-            reason: reason.into(),
+            reason,
+            dynamic_reason: None,
             os_error: None,
             peer_reason: None,
             transfer: None,
         }
     }
 
-    pub fn invalid(reason: &'static str) -> Self {
+    /// Creates an error whose detail came from another process and therefore owns its text.
+    pub fn new_owned(code: ErrorCode, reason: String) -> Self {
+        Self {
+            code,
+            reason: "Runtime host reported an error",
+            dynamic_reason: Some(reason),
+            os_error: None,
+            peer_reason: None,
+            transfer: None,
+        }
+    }
+
+    /// The dynamic bridge detail when present, otherwise the stable static reason.
+    pub fn reason_text(&self) -> &str {
+        self.dynamic_reason.as_deref().unwrap_or(self.reason)
+    }
+
+    pub const fn invalid(reason: &'static str) -> Self {
         Self::new(ErrorCode::InvalidArgument, reason)
     }
 
@@ -47,7 +67,8 @@ impl DomainError {
             } else {
                 code
             },
-            reason: reason.into(),
+            reason,
+            dynamic_reason: None,
             os_error,
             peer_reason: None,
             transfer: None,
@@ -63,7 +84,7 @@ const fn linux_resource_exhausted(errno: i32) -> bool {
 
 impl fmt::Display for DomainError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.reason.as_ref())
+        formatter.write_str(self.reason_text())
     }
 }
 
@@ -73,6 +94,16 @@ impl std::error::Error for DomainError {}
 mod tests {
     use super::DomainError;
     use contract::ErrorCode;
+
+    #[test]
+    fn owned_bridge_reasons_are_preserved_without_changing_static_reason_api() {
+        let error = DomainError::new_owned(
+            ErrorCode::PermissionDenied,
+            "screen capture permission was not granted".to_owned(),
+        );
+        assert_eq!(error.reason_text(), "screen capture permission was not granted");
+        assert_eq!(error.to_string(), "screen capture permission was not granted");
+    }
 
     #[test]
     fn os_failures_keep_their_step_and_errno() {

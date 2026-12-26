@@ -801,7 +801,7 @@ impl<H: McpHost> McpFacade<H> {
         };
         let request_id = match new_uuid() {
             Ok(request_id) => request_id,
-            Err(error) => return self.tool_failure(id, "read", error.code, error.reason),
+            Err(error) => return self.tool_failure(id, "read", error.code, error.reason_text()),
         };
         let reply = match self.host.read_screen(screen.to_owned()).await {
             Ok(reply) => reply,
@@ -810,7 +810,7 @@ impl<H: McpHost> McpFacade<H> {
                     id,
                     "read",
                     error.code,
-                    error.reason,
+                    error.reason_text(),
                     false,
                     &request_id,
                     CallStage::Failed,
@@ -1423,7 +1423,7 @@ impl<H: McpHost> McpFacade<H> {
         {
             Ok(reply) => reply,
             Err(error) => {
-                return self.tool_failure(id, "resources.list", error.code, &error.reason);
+                return self.tool_failure(id, "resources.list", error.code, error.reason_text());
             }
         };
         if reply.payload.get("error").and_then(Value::as_str) == Some("invalid_cursor") {
@@ -1500,7 +1500,7 @@ impl<H: McpHost> McpFacade<H> {
         {
             Ok(reply) => reply,
             Err(error) => {
-                return self.tool_failure(id, "resources.read", error.code, &error.reason);
+                return self.tool_failure(id, "resources.read", error.code, error.reason_text());
             }
         };
         if reply.payload.get("error").and_then(Value::as_str) == Some("not_found") {
