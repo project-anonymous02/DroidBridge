@@ -1,10 +1,10 @@
 use contract::ErrorCode;
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DomainError {
     pub code: ErrorCode,
-    pub reason: &'static str,
+    pub reason: Cow<'static, str>,
     /// The operating-system error number behind this failure, when one was observed.
     pub os_error: Option<i32>,
     /// The step the peer that reported this failure names, when the failure crossed a process.
@@ -21,10 +21,10 @@ pub struct Transfer {
 }
 
 impl DomainError {
-    pub const fn new(code: ErrorCode, reason: &'static str) -> Self {
+    pub fn new(code: ErrorCode, reason: impl Into<Cow<'static, str>>) -> Self {
         Self {
             code,
-            reason,
+            reason: reason.into(),
             os_error: None,
             peer_reason: None,
             transfer: None,
@@ -47,7 +47,7 @@ impl DomainError {
             } else {
                 code
             },
-            reason,
+            reason: reason.into(),
             os_error,
             peer_reason: None,
             transfer: None,
@@ -63,7 +63,7 @@ const fn linux_resource_exhausted(errno: i32) -> bool {
 
 impl fmt::Display for DomainError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.reason)
+        formatter.write_str(self.reason.as_ref())
     }
 }
 

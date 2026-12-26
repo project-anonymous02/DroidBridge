@@ -203,7 +203,7 @@ async fn mcp_read_rejects_unknown_screen_names_before_reaching_the_host() {
         .handle(
             request(
                 "tools/call",
-                None,
+                Some("read"),
                 &body(json!(43), "tools/call", json!({
                     "name":"read",
                     "arguments":{"screen":"third"},
@@ -260,7 +260,7 @@ async fn mcp_read_is_a_separate_native_image_tool_and_does_not_submit_a_visual_a
         .handle(
             request(
                 "tools/call",
-                None,
+                Some("read"),
                 &body(json!(44), "tools/call", json!({
                     "name":"read",
                     "arguments":{"screen":"main"},
@@ -287,7 +287,7 @@ async fn mcp_read_supports_the_second_screen_as_native_image_content() {
         .handle(
             request(
                 "tools/call",
-                None,
+                Some("read"),
                 &body(json!(45), "tools/call", json!({
                     "name":"read",
                     "arguments":{"screen":"second"},
@@ -1314,7 +1314,16 @@ async fn i10_g08_facade_routes_every_call_without_owning_business_truth() {
             TOKEN,
         )
         .await;
-    assert_eq!(json_body(&lost)["error"]["code"], -32603);
+    assert_eq!(json_body(&lost)["result"]["isError"], true);
+    assert_eq!(
+        json_body(&lost)["result"]["structuredContent"],
+        json!({
+            "code": "IO_ERROR",
+            "operation": "resources.list",
+            "retryable": false,
+            "message": "companion unavailable",
+        })
+    );
 }
 
 #[tokio::test]

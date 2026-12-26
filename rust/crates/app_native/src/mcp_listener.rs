@@ -268,7 +268,7 @@ fn screen_read_bridge_error(payload: &Value) -> Option<DomainError> {
         .and_then(Value::as_str)
         .filter(|reason| !reason.trim().is_empty())
         .unwrap_or("screen read failed in the Runtime host");
-    Some(DomainError::new(code, reason))
+    Some(DomainError::new(code, reason.to_owned()))
 }
 
 /// Decodes an artifact-query bridge failure instead of disguising it as a missing host.
@@ -284,7 +284,7 @@ fn artifact_query_bridge_error(payload: &Value) -> Option<DomainError> {
         .and_then(Value::as_str)
         .filter(|reason| !reason.trim().is_empty())
         .unwrap_or("artifact query failed in the Runtime host");
-    Some(DomainError::new(code, reason))
+    Some(DomainError::new(code, reason.to_owned()))
 }
 
 #[cfg(test)]
