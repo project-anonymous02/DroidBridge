@@ -31,7 +31,7 @@ impl DomainError {
         }
     }
 
-    pub const fn invalid(reason: &'static str) -> Self {
+    pub fn invalid(reason: &'static str) -> Self {
         Self::new(ErrorCode::InvalidArgument, reason)
     }
 
